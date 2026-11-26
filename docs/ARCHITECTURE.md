@@ -369,7 +369,7 @@ Interactive docs (dev/staging): `http://<server>/api/docs`.
 | GET | `/api/crm/unlock-requests?status=pending&manager_id=` | Pending approvals |
 | POST | `/api/crm/unlock-requests/{id}/decision` | `{decision: approved\|rejected, comment}` |
 | POST | `/api/crm/attendance/sync-now` | Poll the CRM immediately |
-| GET | `/api/crm/sso?token=<jwt>` | Browser SSO into the dashboard (JWT `{sub: crm_employee_id}` signed with `CRM_SSO_SECRET`) |
+| GET | `/api/crm/sso?token=<jwt>` | Browser SSO into the dashboard: HS256 JWT `{sub: crm_employee_id, iat, exp}` signed with `CRM_SSO_SECRET`; `exp − iat` ≤ 5 min (required) |
 
 ### 7.3 What the CRM must provide (Option A — API, header `X-Api-Key`)
 
