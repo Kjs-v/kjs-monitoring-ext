@@ -55,10 +55,19 @@ def init_engine(url: str) -> AsyncEngine:
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"timeout": 30}
     else:
-        kwargs.update(pool_size=10, max_overflow=10, pool_pre_ping=True)
+        # 4 API workers + scheduler, 16 each = 80 connections max (postgres max_connections=120 in docker-compose)
+        kwargs.update(pool_size=8, max_overflow=8, pool_pre_ping=True, pool_timeout=10)
     _engine = create_async_engine(url, **kwargs)
     _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
     return _engine
+
+
+def upsert_insert(db: AsyncSession):
+    """Dialect-specific INSERT supporting .on_conflict_do_nothing / .on_conflict_do_update (PostgreSQL or SQLite)."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    return pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
 
 
 def get_engine() -> AsyncEngine:

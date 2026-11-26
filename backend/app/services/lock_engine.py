@@ -206,6 +206,22 @@ async def decide(
 
     if approve:
         le.status, le.unlocked_at = LockStatus.APPROVED, now
+        other = await db.scalar(
+            select(LockEvent)
+            .where(LockEvent.device_id == device.id, LockEvent.id != le.id, LockEvent.status.in_(OPEN_STATUSES))
+            .order_by(LockEvent.id.desc())
+            .limit(1)
+        )
+        if other is not None:
+            # Another lock on this laptop is still open: it stays locked until that one is decided too.
+            device.state = DeviceState.LOCKED
+            await db.commit()
+            await hub.send(device.id, {"type": "unlock.approved", "lock_event_id": le.id, "comment": comment})
+            await hub.send(
+                device.id,
+                {"type": "state.changed", "state": DeviceState.LOCKED, "lock_event_id": other.id, "at": now.isoformat()},
+            )
+            return req
         device.state = DeviceState.OFF_DUTY  # recomputed just below
         await db.commit()
         await hub.send(device.id, {"type": "unlock.approved", "lock_event_id": le.id, "comment": comment})

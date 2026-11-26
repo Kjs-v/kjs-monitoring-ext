@@ -332,3 +332,23 @@ public class ApiClientTests
         Assert.Equal("ws://localhost:8000/ws/agent", b.WebSocketUri.ToString());
     }
 }
+
+public class PipePeerTests
+{
+    [Fact]
+    public void Service_pid_is_readable_without_admin_rights()
+    {
+        // EventLog always runs; a standard user may query its status (the same right install.ps1 gives for MonitorAgent).
+        var pid = PipePeer.ServicePid("EventLog");
+        Assert.True(pid > 0);
+        Assert.Equal(0u, PipePeer.ServicePid("NoSuchService-" + Guid.NewGuid().ToString("N")));
+    }
+
+    [Fact]
+    public void Folder_check_matches_exact_exe_in_folder()
+    {
+        Assert.True(PipePeer.IsInFolder(@"C:\Program Files\MonitorAgent\Monitor.Tray.exe", @"C:\Program Files\MonitorAgent\", "monitor.tray.exe"));
+        Assert.False(PipePeer.IsInFolder(@"C:\Users\x\Monitor.Tray.exe", @"C:\Program Files\MonitorAgent\", "Monitor.Tray.exe"));
+        Assert.False(PipePeer.IsInFolder(null, @"C:\Program Files\MonitorAgent\", "Monitor.Tray.exe"));
+    }
+}

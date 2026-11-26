@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import uuid
 from datetime import datetime, timedelta
@@ -21,6 +22,32 @@ THUMB_WIDTH = 320
 
 class ScreenshotRejected(Exception):
     pass
+
+
+_image_slots = asyncio.Semaphore(2)
+
+
+def _process_and_write(data: bytes, max_width: int, quality: int, root: Path, full_rel: Path, thumb_rel: Path) -> int:
+    """Validate, downscale, encode full image + thumbnail, encrypt and write both. Returns the full image size."""
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
+        raise ScreenshotRejected("not a valid image") from e
+    if img.mode not in ("RGB", "RGBA"):
+        img = img.convert("RGB")
+    full = data if img.format == "WEBP" and img.width <= max_width else None
+    if full is None:
+        if img.width > max_width:
+            img = img.resize((max_width, max(1, int(img.height * max_width / img.width))))
+        full = _encode(img, quality)
+    thumb_img = img.copy()
+    thumb_img.thumbnail((THUMB_WIDTH, THUMB_WIDTH * 4))
+    thumb = _encode(thumb_img, 60)
+    (root / full_rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / full_rel).write_bytes(encrypt_bytes(full))
+    (root / thumb_rel).write_bytes(encrypt_bytes(thumb))
+    return len(full)
 
 
 def _encode(img: Image.Image, quality: int) -> bytes:
@@ -45,30 +72,21 @@ async def store_screenshot(
     if not any(iv.contains(taken_at) for iv in intervals):
         return None
 
-    try:
-        img = Image.open(io.BytesIO(data))
-        img.load()
-    except (UnidentifiedImageError, OSError) as e:
-        raise ScreenshotRejected("not a valid image") from e
-    if img.mode not in ("RGB", "RGBA"):
-        img = img.convert("RGB")
-    full = data if img.format == "WEBP" and img.width <= cfg.tracking.screenshot_max_width else None
-    if full is None:
-        if img.width > cfg.tracking.screenshot_max_width:
-            ratio = cfg.tracking.screenshot_max_width / img.width
-            img = img.resize((cfg.tracking.screenshot_max_width, max(1, int(img.height * ratio))))
-        full = _encode(img, cfg.tracking.screenshot_quality)
-    thumb_img = img.copy()
-    thumb_img.thumbnail((THUMB_WIDTH, THUMB_WIDTH * 4))
-    thumb = _encode(thumb_img, 60)
-
     sid = uuid.uuid4()
     rel_dir = Path(taken_at.strftime("%Y/%m/%d")) / str(device.id)
-    abs_dir = Path(s.screenshot_dir) / rel_dir
-    abs_dir.mkdir(parents=True, exist_ok=True)
     full_rel, thumb_rel = rel_dir / f"{sid}.webp.enc", rel_dir / f"{sid}.thumb.webp.enc"
-    (Path(s.screenshot_dir) / full_rel).write_bytes(encrypt_bytes(full))
-    (Path(s.screenshot_dir) / thumb_rel).write_bytes(encrypt_bytes(thumb))
+    # Decode / resize / WebP-encode / encrypt is ~0.1-0.4 s of CPU per screenshot: run it in a thread (Pillow and
+    # AES release the GIL) and at most a few at a time, so it never stalls other requests on this worker.
+    async with _image_slots:
+        full_len = await asyncio.to_thread(
+            _process_and_write,
+            data,
+            cfg.tracking.screenshot_max_width,
+            cfg.tracking.screenshot_quality,
+            Path(s.screenshot_dir),
+            full_rel,
+            thumb_rel,
+        )
 
     shot = Screenshot(
         id=sid,
@@ -77,7 +95,7 @@ async def store_screenshot(
         storage_path=full_rel.as_posix(),
         thumb_path=thumb_rel.as_posix(),
         monitor_count=max(1, min(monitor_count, 16)),
-        size_kb=max(1, len(full) // 1024),
+        size_kb=max(1, full_len // 1024),
     )
     db.add(shot)
     if device.last_screenshot_at is None or taken_at > device.last_screenshot_at:

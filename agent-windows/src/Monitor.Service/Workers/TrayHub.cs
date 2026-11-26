@@ -47,20 +47,24 @@ public sealed class TrayHub : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        var first = true;
         while (!ct.IsCancellationRequested)
         {
             NamedPipeServerStream pipe;
             try
             {
+                // The first instance must be ours: if another process already owns the name, fail instead of sharing it.
+                var options = PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None);
                 pipe = NamedPipeServerStreamAcl.Create(AgentPaths.PipeName, PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
+                    NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, options,
                     64 * 1024, 64 * 1024, PipeAcl());
+                first = false;
                 await pipe.WaitForConnectionAsync(ct);
             }
             catch (OperationCanceledException) { return; }
-            catch (IOException e)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                _log.LogWarning("Pipe error: {Message}", e.Message);
+                _log.LogWarning("Pipe error (another process owns the pipe name?): {Message}", e.Message);
                 await Task.Delay(1000, ct).ContinueWith(_ => { }, CancellationToken.None);
                 continue;
             }
@@ -73,8 +77,11 @@ public sealed class TrayHub : BackgroundService
         var sec = new PipeSecurity();
         sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
         sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
-        sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
-        if (WindowsIdentity.GetCurrent().User is { } me) // dev runs as a normal user
+        // Users may connect, read and write, but not create instances of this pipe (no CreateNewInstance).
+        sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.Synchronize,
+            AccessControlType.Allow));
+        if (AgentPaths.DevMode && WindowsIdentity.GetCurrent().User is { } me) // dev runs as a normal user
             sec.AddAccessRule(new PipeAccessRule(me, PipeAccessRights.FullControl, AccessControlType.Allow));
         return sec;
     }
@@ -83,8 +90,7 @@ public sealed class TrayHub : BackgroundService
     private string? CallerRole(NamedPipeServerStream pipe)
     {
         if (AgentPaths.DevMode) return "*";
-        if (!Win32.GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out var pid)) return null;
-        var path = Win32.ProcessImagePath(pid);
+        var path = PipePeer.ClientImagePath(pipe);
         if (path is null) return null;
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))?.TrimEnd('\\');
         if (!string.Equals(dir, _installDir, StringComparison.OrdinalIgnoreCase)) return null;

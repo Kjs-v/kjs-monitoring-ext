@@ -24,6 +24,7 @@ Monitoring for company-owned Windows laptops, integrated with the company CRM.
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System architecture, components, flows, database schema, API, security, capacity |
 | [docs/PLAN.md](docs/PLAN.md) | Phases, task checklists, milestones, testing, risks, first-week steps |
+| [docs/TESTING.md](docs/TESTING.md) | Test suites, Playwright browser tests, stress-test results, code-review fixes |
 
 ## Tech stack
 

@@ -89,6 +89,12 @@ async def unlock_requests(
     db: AsyncSession, status: str, employee_ids: set[int] | None, approver_id: int | None = None
 ) -> list[dict]:
     q = select(UnlockRequest).order_by(UnlockRequest.requested_at.desc()).limit(500)
+    if employee_ids is not None:
+        q = (
+            q.join(LockEvent, LockEvent.id == UnlockRequest.lock_event_id)
+            .join(Device, Device.id == LockEvent.device_id)
+            .where(Device.employee_id.in_(employee_ids or {-1}))
+        )
     if status == "pending":
         q = q.where(UnlockRequest.decision.is_(None))
     elif status in ("approved", "rejected"):

@@ -83,7 +83,6 @@ async def crm_actor(x_actor: str | None = Header(default=None), db: AsyncSession
 
 
 def client_ip(request: Request) -> str | None:
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
+    # Never read X-Forwarded-For here (any caller can send it). Behind nginx, uvicorn --proxy-headers
+    # has already replaced request.client with the real address; the API port is not published.
     return request.client.host if request.client else None

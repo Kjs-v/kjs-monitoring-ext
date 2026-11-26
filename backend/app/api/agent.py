@@ -1,9 +1,9 @@
 """Endpoints called by the Windows agent (`Authorization: Device <token>`)."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DB, get_device
@@ -22,6 +22,7 @@ from app.api.schemas import (
 from app.core.db import utcnow
 from app.core.runtime_config import get_runtime_config
 from app.core.security import hash_token, new_token
+from app.core.settings import get_settings
 from app.models import Device, DeviceState, Employee, EnrollToken, LockEvent, LockStatus
 from app.services.activity import IncomingEvent, ingest_events
 from app.services.attendance import attendance_state
@@ -65,6 +66,13 @@ async def register(body: RegisterIn, db: AsyncSession = DB):
     emp = await db.get(Employee, et.employee_id)
     if emp is None or emp.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, "employee is not active")
+    # Burn the token atomically first: two simultaneous registrations cannot both succeed.
+    burned = await db.execute(
+        update(EnrollToken).where(EnrollToken.id == et.id, EnrollToken.used_at.is_(None)).values(used_at=now)
+    )
+    if burned.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid, used or expired enrollment token")
     token = new_token()
     device = Device(
         employee_id=emp.id,
@@ -75,7 +83,7 @@ async def register(body: RegisterIn, db: AsyncSession = DB):
     )
     db.add(device)
     await db.flush()
-    et.used_at, et.device_id = now, device.id
+    et.device_id = device.id
     device.state = await attendance_state(db, emp, now)
     await db.commit()
     return {**(await agent_state(db, device)), "device_token": token}
@@ -112,7 +120,12 @@ async def post_screenshot(
 ):
     if taken_at.tzinfo is None:
         raise HTTPException(422, "taken_at must include a timezone offset")
-    data = await file.read()
+    if taken_at > utcnow() + timedelta(minutes=5):
+        raise HTTPException(422, "taken_at is in the future (check the laptop clock)")
+    limit = get_settings().max_screenshot_bytes
+    data = await file.read(limit + 1)  # never buffer more than the limit
+    if len(data) > limit:
+        raise HTTPException(413, "file too large")
     try:
         shot = await store_screenshot(db, device, taken_at, monitor_count, data)
     except ScreenshotRejected as e:

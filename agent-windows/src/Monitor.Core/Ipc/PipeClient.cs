@@ -43,6 +43,10 @@ public sealed class PipeClient(string role) : IDisposable
             {
                 using var pipe = new NamedPipeClientStream(".", AgentPaths.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
                 await pipe.ConnectAsync(5000, ct);
+                // Only talk to the MonitorAgent service itself: a user program could otherwise create a pipe with
+                // the same name and feed the tray a fake "unlocked" status.
+                if (!AgentPaths.DevMode && !PipePeer.ServerIsService(pipe, AgentPaths.ServiceName))
+                    throw new UnauthorizedAccessException("pipe server is not the MonitorAgent service");
                 using var channel = new PipeChannel(pipe);
                 await channel.WriteAsync(new PipeMessage { Type = PipeTypes.Hello, Role = role, Pid = Environment.ProcessId }, ct);
                 _channel = channel;

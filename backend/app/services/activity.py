@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from fnmatch import fnmatch
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import utcnow
@@ -67,6 +68,13 @@ async def ingest_events(db: AsyncSession, device: Device, events: list[IncomingE
     start = min(e.started_at for e in valid)
     end = max(e.ended_at for e in valid)
     intervals = await working_intervals(db, emp, start, end)
+    # Retried uploads (timeout after the server committed) must not double-count: skip spans already stored.
+    rows = await db.execute(
+        select(
+            ActivityEvent.source, ActivityEvent.started_at, ActivityEvent.ended_at, ActivityEvent.app_name, ActivityEvent.domain
+        ).where(ActivityEvent.device_id == device.id, ActivityEvent.started_at >= start, ActivityEvent.started_at <= end)
+    )
+    seen = {tuple(r) for r in rows}
     stored = 0
     for e in valid:
         category = None if e.is_idle else categorize(cfg, emp.department, e.source, e.app_name, e.domain)
@@ -74,15 +82,21 @@ async def ingest_events(db: AsyncSession, device: Device, events: list[IncomingE
             s, t = max(e.started_at, iv.start), min(e.ended_at, iv.end)
             if t <= s:
                 continue
+            app_name = (e.app_name or None) and e.app_name[:200]
+            domain = (e.domain or None) and e.domain.lower()[:255]
+            key = (e.source, s, t, app_name, domain)
+            if key in seen:
+                continue
+            seen.add(key)
             db.add(
                 ActivityEvent(
                     device_id=device.id,
                     started_at=s,
                     ended_at=t,
                     source=e.source,
-                    app_name=(e.app_name or None) and e.app_name[:200],
+                    app_name=app_name,
                     window_title=(e.window_title or None) and e.window_title[:500],
-                    domain=(e.domain or None) and e.domain.lower()[:255],
+                    domain=domain,
                     is_idle=e.is_idle,
                     category=category,
                 )

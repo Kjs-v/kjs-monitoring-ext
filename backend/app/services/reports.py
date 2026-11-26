@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import utcnow
+from app.core.db import upsert_insert, utcnow
 from app.core.runtime_config import get_runtime_config
 from app.models import ActivityEvent, DailySummary, Device, Employee, LockEvent, LockStatus, Screenshot
 from app.services.attendance import minutes_in, working_intervals
@@ -89,25 +89,28 @@ async def build_daily_summary(db: AsyncSession, employee: Employee, day: date) -
     def top(d: dict[str, float]) -> list[dict[str, Any]]:
         return [{"name": k, "minutes": _mins(v)} for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:5]]
 
+    values = {
+        "worked_min": int(round(worked)),
+        "active_min": _mins(active),
+        "idle_min": _mins(idle),
+        "productive_min": _mins(by_cat["productive"]),
+        "unproductive_min": _mins(by_cat["unproductive"]),
+        "neutral_min": _mins(by_cat["neutral"]),
+        "productive_pct": round(by_cat["productive"] / categorised * 100, 2) if categorised else None,
+        "unaccounted_min": int(round(sum(float(le.working_gap_min) for le in locks))),
+        "lock_count": sum(1 for le in locks if le.status != LockStatus.RECORDED),
+        "screenshot_count": int(shots),
+        "top_apps": top(apps),
+        "top_sites": top(sites),
+        "updated_at": utcnow(),
+    }
     key = day.isoformat()
-    row = await db.get(DailySummary, (employee.id, key))
-    if row is None:
-        row = DailySummary(employee_id=employee.id, date=key)
-        db.add(row)
-    row.worked_min = int(round(worked))
-    row.active_min = _mins(active)
-    row.idle_min = _mins(idle)
-    row.productive_min = _mins(by_cat["productive"])
-    row.unproductive_min = _mins(by_cat["unproductive"])
-    row.neutral_min = _mins(by_cat["neutral"])
-    row.productive_pct = round(by_cat["productive"] / categorised * 100, 2) if categorised else None
-    row.unaccounted_min = int(round(sum(float(le.working_gap_min) for le in locks)))
-    row.lock_count = sum(1 for le in locks if le.status != LockStatus.RECORDED)
-    row.screenshot_count = int(shots)
-    row.top_apps = top(apps)
-    row.top_sites = top(sites)
+    # Two requests may build the same day at once (dashboard + CRM + nightly job): one atomic upsert.
+    insert = upsert_insert(db)
+    stmt = insert(DailySummary).values(employee_id=employee.id, date=key, **values)
+    await db.execute(stmt.on_conflict_do_update(index_elements=["employee_id", "date"], set_=values))
     await db.commit()
-    return row
+    return await db.get(DailySummary, (employee.id, key), populate_existing=True)
 
 
 def summary_dict(row: DailySummary, employee: Employee) -> dict[str, Any]:

@@ -5,6 +5,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from sqlalchemy import select
 
 from app.api.agent import agent_state
 from app.api.deps import device_from_token
@@ -50,10 +51,19 @@ async def agent_ws(ws: WebSocket):
     await ws.accept()
     conn = WsConnection(ws, device_id)
     hub.register(conn)
+    pings = 0
     try:
         await conn.send_json({"type": "hello", **hello})
         while True:
             msg = await ws.receive_json()
+            if msg.get("type") == "ping":
+                pings += 1
+            if msg.get("type") == "ping" and pings % 4 == 0:  # revoked laptops are cut off within ~2 min
+                async with session_factory()() as db:
+                    revoked = await db.scalar(select(Device.revoked_at).where(Device.id == device_id))
+                if revoked is not None:
+                    await ws.close(code=4401)
+                    break
             if msg.get("type") == "ping":
                 await conn.send_json({"type": "pong", "server_time": utcnow().isoformat()})
     except WebSocketDisconnect:

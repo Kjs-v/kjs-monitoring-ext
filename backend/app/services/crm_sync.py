@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import utcnow
+from app.core.db import upsert_insert, utcnow
 from app.core.settings import get_settings
 from app.models import (
     ActivityEvent,
@@ -50,9 +50,15 @@ async def apply_changes(db: AsyncSession, changes: Iterable[AttendanceChange]) -
     """Apply CRM changes idempotently. Returns {employee_id: earliest change time}."""
     affected: dict[int, datetime] = {}
     for ch in sorted(changes, key=lambda c: c.at):
-        if await db.scalar(select(CrmEvent.id).where(CrmEvent.crm_event_id == ch.id)):
+        # Atomic "store once": the scheduled poll and an on-demand poll (lock check, sync-now) may see the same
+        # event at the same time; only the one whose insert succeeds applies it.
+        stored = await db.execute(
+            upsert_insert(db)(CrmEvent)
+            .values(crm_event_id=ch.id, crm_employee_id=ch.employee_id, event=ch.event, at=ch.at, break_type=ch.break_type)
+            .on_conflict_do_nothing(index_elements=["crm_event_id"])
+        )
+        if stored.rowcount != 1:
             continue
-        db.add(CrmEvent(crm_event_id=ch.id, crm_employee_id=ch.employee_id, event=ch.event, at=ch.at, break_type=ch.break_type))
         emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == ch.employee_id))
         if emp is None:
             log.warning("CRM event %s for unknown employee %s (stored, not applied)", ch.id, ch.employee_id)

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api import common
 from app.api.deps import DB, client_ip, crm_actor, require_crm
 from app.api.schemas import DecisionIn
-from app.core.security import create_jwt, decode_jwt
+from app.core.security import create_jwt
 from app.core.settings import get_settings
 from app.models import AdminUser, Employee
 from app.services.crm_client import get_crm_client
@@ -80,16 +80,19 @@ async def sync_now(db: AsyncSession = DB):
 
 # SSO is opened in the browser (no API key header), so it is on its own router.
 sso_router = APIRouter(prefix="/api/crm", tags=["crm"])
+SSO_MAX_LIFETIME_SECONDS = 300
 
 
 @sso_router.get("/sso")
 async def sso(token: str, db: AsyncSession = DB):
-    """CRM signs {sub: <CRM employee id>, exp} with CRM_SSO_SECRET (HS256, short expiry)."""
+    """CRM signs {sub: <CRM employee id>, iat, exp} with CRM_SSO_SECRET (HS256, exp - iat <= 5 min)."""
     s = get_settings()
     try:
-        claims = decode_jwt(token, secret=s.crm_sso_secret)
+        claims = jwt.decode(token, s.crm_sso_secret, algorithms=["HS256"], options={"require": ["exp", "iat", "sub"]})
     except jwt.PyJWTError as e:
         raise HTTPException(401, "invalid SSO token") from e
+    if claims["exp"] - claims["iat"] > SSO_MAX_LIFETIME_SECONDS:
+        raise HTTPException(401, "SSO token lifetime too long (max 5 minutes)")
     emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == str(claims.get("sub"))))
     admin = await db.scalar(select(AdminUser).where(AdminUser.employee_id == emp.id, AdminUser.active.is_(True))) if emp else None
     if admin is None:
