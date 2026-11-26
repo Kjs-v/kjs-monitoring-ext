@@ -13,4 +13,5 @@ foreach ($p in "Monitor.Service", "Monitor.Tray", "Monitor.NativeHost") {
     if ($LASTEXITCODE -ne 0) { throw "publish $p failed" }
 }
 Copy-Item (Join-Path $PSScriptRoot "install.ps1"), (Join-Path $PSScriptRoot "uninstall.ps1") $out
+Copy-Item (Join-Path $root "..\deploy\policies\apply-browser-policies.ps1") $out
 Write-Host "Built $out"

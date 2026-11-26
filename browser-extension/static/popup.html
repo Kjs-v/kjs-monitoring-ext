@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Work monitor</title>
+  <style>
+    body { font: 13px "Segoe UI", system-ui, sans-serif; margin: 0; padding: 14px 16px; width: 260px; color: #111827; }
+    h1 { font-size: 14px; margin: 0 0 8px; }
+    .row { display: flex; align-items: center; gap: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #9ca3af; flex: none; }
+    .dot.on { background: #16a34a; }
+    p { color: #6b7280; margin: 10px 0 0; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Work monitor</h1>
+  <div class="row"><span id="dot" class="dot"></span><span id="status">Checking…</span></div>
+  <p>Only the website name and page title are recorded, and only during working time.</p>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

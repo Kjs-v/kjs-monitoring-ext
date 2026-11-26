@@ -15,8 +15,8 @@ Monitoring for company-owned Windows laptops, integrated with the company CRM.
 |---|---|
 | Backend (`backend/`) | Built — API, WebSocket, scheduler, CRM polling, lock & approvals, config system, 29 tests. See [backend/README.md](backend/README.md) |
 | Windows agent (`agent-windows/`) | Built — service, tray app, lock screen, native host, installer scripts, 35 tests, end-to-end tested against the backend. See [agent-windows/README.md](agent-windows/README.md) |
-| Browser extension | Next (native host already built) |
-| Dashboard | Planned |
+| Browser extension (`browser-extension/`) + policies (`deploy/policies/`) | Built — MV3 extension, 9 tests, end-to-end tested through the native host; incognito/InPrivate off by policy. See [browser-extension/README.md](browser-extension/README.md) |
+| Dashboard | Next |
 
 ## Documents
 

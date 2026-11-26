@@ -2,7 +2,7 @@
 
 > Version 1.1 · 2026-11-26 · Target go-live: **week 14** after kickoff
 > Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
-> Progress: **P1 backend done** (29 tests) · **P2/P4 Windows agent code done** (35 tests, end-to-end tested). Next: laptop pilot, browser extension, dashboard.
+> Progress: **P1 backend done** (29 tests) · **P2/P4 Windows agent code done** (35 tests, end-to-end tested). **P3 extension + policies code done**. Next: dashboard, laptop pilot.
 
 ---
 
@@ -128,11 +128,13 @@ Milestones: **M1** CRM contract agreed · **M2** backend receives CRM state ✅ 
 
 ### P3 — Browser extension + policies (week 6)
 
-- [ ] MV3 extension (TypeScript): active tab domain/title/time
+- [x] MV3 extension (TypeScript): active tab domain/title/time, 9 tests
 - [x] `Monitor.NativeHost` (native messaging → service); `install.ps1 -ExtensionId` registers it for Chrome and Edge
-- [ ] Self-hosted `.crx` + `update.xml` served by Nginx
-- [ ] `deploy/policies/chrome.reg`, `edge.reg`: force-install; incognito / InPrivate / guest / devtools off
-- [ ] AppLocker rules blocking other browsers
+- [x] Distribution decided: Chrome Web Store **unlisted** (works without AD; Edge installs it too). Self-hosted `.crx` only if laptops are domain-joined
+- [ ] Publish to the Web Store and put the id in the install command
+- [x] `deploy/policies/apply-browser-policies.ps1` (also `install.ps1 -BrowserPolicies`): force-install; incognito / InPrivate / guest / new profiles off; machine-level native hosts only; dev tools optional
+- [x] End-to-end: browser → native host → agent → server, categorised; dropped while not working
+- [ ] Block other browsers (AppLocker on Enterprise, WDAC via Intune, or standard-user accounts)
 
 **Done when:** sites appear in the timeline; incognito/InPrivate cannot be opened.
 

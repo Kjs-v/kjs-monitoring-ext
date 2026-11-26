@@ -6,7 +6,9 @@ param(
     [Parameter(Mandatory = $true)][string]$ServerUrl,
     [string]$EnrollToken,
     [string]$InstallDir = "$env:ProgramFiles\MonitorAgent",
-    [string]$ExtensionId = ""   # browser extension id (P3); native host is registered when given
+    [string]$ExtensionId = "",  # browser extension id; registers the native host for Chrome + Edge
+    [switch]$BrowserPolicies,   # also apply browser policies (needs -ExtensionId): no incognito, force-install extension
+    [switch]$BlockDevTools      # with -BrowserPolicies: block browser developer tools everywhere
 )
 $ErrorActionPreference = "Stop"
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -24,8 +26,7 @@ if (Get-Service $service -ErrorAction SilentlyContinue) {
 
 # 2. files
 New-Item -ItemType Directory -Force $InstallDir | Out-Null
-Copy-Item (Join-Path $src "*") $InstallDir -Recurse -Force -Exclude "install.ps1", "uninstall.ps1"
-Copy-Item (Join-Path $src "uninstall.ps1") $InstallDir -Force
+Copy-Item (Join-Path $src "*") $InstallDir -Recurse -Force -Exclude "install.ps1"
 
 # 3. data folder: SYSTEM + Administrators only (device token, queue, cached state)
 New-Item -ItemType Directory -Force $data | Out-Null
@@ -65,6 +66,11 @@ if ($ExtensionId) {
         New-Item -Force $k | Out-Null
         Set-ItemProperty $k "(default)" $manifest
     }
+}
+
+if ($BrowserPolicies) {
+    if (-not $ExtensionId) { throw "-BrowserPolicies needs -ExtensionId" }
+    & (Join-Path $InstallDir "apply-browser-policies.ps1") -ExtensionId $ExtensionId -BlockDevTools:$BlockDevTools
 }
 
 Start-Service $service
