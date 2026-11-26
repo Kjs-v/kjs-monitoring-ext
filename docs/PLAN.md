@@ -2,7 +2,7 @@
 
 > Version 1.1 · 2026-11-26 · Target go-live: **week 14** after kickoff
 > Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
-> Progress: **P1 backend done** (29 tests) · **P2/P4 Windows agent code done** (35 tests, end-to-end tested). **P3 extension + policies code done**. Next: dashboard, laptop pilot.
+> Progress: **P1 backend done** (29 tests) · **P2/P4 Windows agent code done** (35 tests, end-to-end tested). **P3 extension + policies done** · **P5 dashboard done** (8 tests). Next: CRM screens, laptop pilot, deploy to the VPS.
 
 ---
 
@@ -161,13 +161,14 @@ Backend part is done. Agent part:
 ### P5 — Dashboard + CRM screens (weeks 9–11)
 
 **Dashboard (React)**
-- [ ] Login, SSO entry from CRM
-- [ ] Live status grid (Working / Break / Off / Locked / Offline)
-- [ ] Employee day view: timeline + screenshot strip + lightbox
-- [ ] Reports: daily / weekly / monthly, Excel/PDF export
-- [ ] Unlock requests & alerts
-- [ ] **Config editor** for `monitoring.yaml` (validate → save → version shown)
-- [ ] Devices, enrollment tokens (copy install command), audit log
+- [x] Login, SSO entry from CRM (`#/sso?token=`)
+- [x] Live status (Working / Break / Off / Locked / Offline), search, department filter, 15 s refresh
+- [x] Employee day view: KPIs, timeline, top apps/sites, activity list, screenshot strip + viewer
+- [x] Reports: any range up to 92 days, chart, Excel (CSV) export, print to PDF
+- [x] Unlock requests (approve / reject with comment, history) & alerts (resolve), menu badges
+- [x] **Config editor** for `monitoring.yaml` (validate → save → version shown, effective config per employee)
+- [x] Devices, enrollment tokens (copy install command), revoke, audit log with CSV export
+- [ ] Org-wide reports (all employees in one table) — add a backend endpoint first
 
 **CRM**
 - [ ] Daily summary widget on the attendance page

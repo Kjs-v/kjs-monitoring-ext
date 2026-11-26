@@ -16,7 +16,7 @@ Monitoring for company-owned Windows laptops, integrated with the company CRM.
 | Backend (`backend/`) | Built — API, WebSocket, scheduler, CRM polling, lock & approvals, config system, 29 tests. See [backend/README.md](backend/README.md) |
 | Windows agent (`agent-windows/`) | Built — service, tray app, lock screen, native host, installer scripts, 35 tests, end-to-end tested against the backend. See [agent-windows/README.md](agent-windows/README.md) |
 | Browser extension (`browser-extension/`) + policies (`deploy/policies/`) | Built — MV3 extension, 9 tests, end-to-end tested through the native host; incognito/InPrivate off by policy. See [browser-extension/README.md](browser-extension/README.md) |
-| Dashboard | Next |
+| Dashboard (`dashboard/`) | Built — live status, employee day + screenshots, unlock approvals, alerts, reports with Excel/PDF export, enrollment, config editor, audit log; 8 tests. See [dashboard/README.md](dashboard/README.md) |
 
 ## Documents
 
@@ -33,7 +33,7 @@ Monitoring for company-owned Windows laptops, integrated with the company CRM.
 | Browser extension | Manifest V3, TypeScript (Chrome + Edge) |
 | Backend | Python 3.12, FastAPI, SQLAlchemy 2, Alembic, Redis pub/sub, scheduler process |
 | Database | PostgreSQL 16 |
-| Dashboard | React 18, Vite, TypeScript, Tailwind, Recharts |
+| Dashboard | React 19, Vite, TypeScript, Tailwind 4, Recharts |
 | Hosting | Docker Compose on a KVM 2 VPS, Nginx + Let's Encrypt |
 | CRM integration | Polling every 30 s; CRM pages call the monitoring API |
 

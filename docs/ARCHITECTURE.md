@@ -176,9 +176,9 @@ backend/
 └── tests/                     # config, attendance/tracking, lock flows
 ```
 
-### 3.4 Dashboard (`dashboard/`) — next
+### 3.4 Dashboard (`dashboard/`) — built
 
-- React 18 + Vite + TypeScript, Tailwind CSS, Recharts, TanStack Query, React Router.
+- React 19 + Vite + TypeScript, Tailwind CSS 4, Recharts (loaded only on Reports), React Router 7 (hash routes). No extra state library; served by nginx from `deploy/www`.
 - Opened from the CRM with SSO (signed JWT) or directly by admins (email + password).
 - Pages: Live status · Employee day view (timeline + screenshot strip) · Reports · Unlock requests · Alerts · **Config editor** (edits `monitoring.yaml` through the API, validates before saving) · Devices & enrollment · Audit log.
 
@@ -481,7 +481,7 @@ monitering/
 │   ├── ARCHITECTURE.md        # this file
 │   └── PLAN.md                # phases, tasks, milestones
 ├── backend/                   # FastAPI + scheduler (built) — see §3.3
-├── dashboard/                 # React + Vite + TS (next)
+├── dashboard/                 # React + Vite + TS (built)
 ├── agent-windows/             # .NET 10 solution (built)
 │   ├── Monitor.Core/  Monitor.Service/  Monitor.Tray/  Monitor.NativeHost/
 │   ├── install/               # build / install / uninstall scripts
