@@ -1,0 +1,96 @@
+# =============================================================================
+#  Central runtime configuration — Employee Monitoring System
+# =============================================================================
+#  This file is the single place to change how the system behaves.
+#
+#  * Edit it on the server (or via the dashboard: Settings -> Config) and save.
+#  * The server re-reads it within a few seconds. No restart needed.
+#  * Changes are pushed to every connected laptop immediately.
+#  * If the file is invalid, the server keeps the last valid version and logs
+#    the error (GET /api/admin/config shows the error).
+#
+#  Secrets and infrastructure (database, keys, URLs) live in .env, not here.
+#
+#  Overrides: anything under `overrides.departments.<name>` or
+#  `overrides.employees.<CRM employee id>` replaces the base value for those
+#  people only. Order: base -> department -> employee.
+# =============================================================================
+
+# Timezone used for "office day" boundaries and daily reports.
+timezone: Asia/Kolkata
+
+tracking:
+  enabled: true                  # master switch for all tracking
+  screenshot_enabled: true
+  screenshot_interval_min: 10    # one screenshot every N minutes
+  screenshot_jitter_sec: 30      # random +/- offset so timing is not predictable
+  screenshot_quality: 70         # WebP quality 1-100 (70 = ~150 KB)
+  screenshot_max_width: 1920     # downscale wider screens to save disk
+  activity_sample_sec: 10        # how often the active window is sampled
+  activity_batch_sec: 120        # how often activity is uploaded
+  idle_threshold_min: 5          # no mouse/keyboard input for N min = idle
+  heartbeat_sec: 120
+  browser_processes:             # used so browser time is not double counted
+    - chrome.exe
+    - msedge.exe
+
+attendance:
+  # CRM break types that pause tracking and do not count toward the lock gap.
+  # "*" means every break type.
+  pause_break_types: ["*"]
+
+lock:
+  enabled: true
+  threshold_min: 20              # closed/asleep/off for more than N working minutes -> lock
+  escalate_after_min: 10         # no admin decision -> notify backup approver
+  release_on_punch_out: true     # punching out in the CRM releases a lock
+  lock_when_crm_unreachable: false   # if CRM can't be checked, skip the lock
+  reasons:                       # options shown on the lock screen
+    - meeting
+    - client_visit
+    - power_cut
+    - system_issue
+    - other
+  message: "This laptop was closed for more than {threshold} minutes during working time. Ask your admin to approve the unlock."
+
+crm:
+  poll_seconds: 30               # attendance polling interval
+  employee_sync_minutes: 15      # employee / manager / department sync
+
+alerts:
+  offline_after_min: 10          # no heartbeat while WORKING -> agent.offline alert
+  screenshot_gap_min: 25         # no screenshot while WORKING -> agent.tampered alert
+
+retention:
+  screenshots_days: 30
+  activity_days: 365
+  audit_days: 730
+
+categories:
+  default: neutral               # productive | neutral | unproductive
+  rules:
+    # match: app    -> process name, e.g. "code.exe" (wildcards * and ? allowed)
+    # match: domain -> site domain, subdomains included ("google.com" matches "docs.google.com")
+    # department: optional, rule applies to that department only (wins over general rules)
+    - { match: app, pattern: "code.exe", category: productive }
+    - { match: app, pattern: "excel.exe", category: productive }
+    - { match: app, pattern: "winword.exe", category: productive }
+    - { match: app, pattern: "outlook.exe", category: productive }
+    - { match: domain, pattern: "docs.google.com", category: productive }
+    - { match: domain, pattern: "github.com", category: productive }
+    - { match: domain, pattern: "youtube.com", category: unproductive }
+    - { match: domain, pattern: "instagram.com", category: unproductive }
+    - { match: domain, pattern: "facebook.com", category: unproductive }
+    - { match: domain, pattern: "netflix.com", category: unproductive }
+    - { match: domain, pattern: "youtube.com", category: productive, department: Marketing }
+    - { match: domain, pattern: "facebook.com", category: productive, department: Marketing }
+
+overrides:
+  departments: {}
+    # Sales:
+    #   tracking:
+    #     screenshot_interval_min: 15
+  employees: {}
+    # EMP-1042:
+    #   lock:
+    #     enabled: false

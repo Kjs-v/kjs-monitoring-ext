@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local data
+backend/dev.db
+backend/*.db
+backend/data/
+backend/config/*.bak
+backend/config/.monitoring-*
+
+# Secrets
+.env
+deploy/.env
+
+# Deploy runtime
+deploy/config/
+deploy/www/
+
+# Node / .NET (later phases)
+node_modules/
+dist/
+bin/
+obj/
+*.user
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

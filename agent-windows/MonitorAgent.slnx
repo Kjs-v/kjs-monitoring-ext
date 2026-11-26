@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Monitor.Core/Monitor.Core.csproj" />
+    <Project Path="src/Monitor.Service/Monitor.Service.csproj" />
+    <Project Path="src/Monitor.Tray/Monitor.Tray.csproj" />
+    <Project Path="src/Monitor.NativeHost/Monitor.NativeHost.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Monitor.Tests/Monitor.Tests.csproj" />
+  </Folder>
+</Solution>

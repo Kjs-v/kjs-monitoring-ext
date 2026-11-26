@@ -1,0 +1,216 @@
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using Monitor.Core;
+using Monitor.Core.Api;
+using Monitor.Core.Ipc;
+using Monitor.Core.Storage;
+using Monitor.Service.Native;
+
+namespace Monitor.Service.Workers;
+
+/// <summary>
+/// Named-pipe server for the tray app (activity, screenshots, lid, unlock requests) and the browser native host
+/// (web activity). Pushes a status message to every client whenever the runtime changes.
+/// Only executables from the agent's own install folder may connect (except in dev mode).
+/// </summary>
+public sealed class TrayHub : BackgroundService
+{
+    private const int MaxImageBytes = 5 * 1024 * 1024;
+    private readonly AgentRuntime _runtime;
+    private readonly LocalStore _store;
+    private readonly GapWorker _gaps;
+    private readonly Signals _signals;
+    private readonly ILogger<TrayHub> _log;
+    private readonly ConcurrentDictionary<Client, byte> _clients = new();
+    private readonly string _installDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\');
+
+    public TrayHub(AgentRuntime runtime, LocalStore store, GapWorker gaps, Signals signals, ILogger<TrayHub> log)
+    {
+        _runtime = runtime;
+        _store = store;
+        _gaps = gaps;
+        _signals = signals;
+        _log = log;
+        _runtime.Changed += () => _ = BroadcastAsync();
+    }
+
+    public bool TrayConnected => _clients.Keys.Any(c => c.Role == "tray");
+
+    private sealed class Client(PipeChannel channel, string expectedRole)
+    {
+        public PipeChannel Channel { get; } = channel;
+        public string ExpectedRole { get; } = expectedRole;
+        public string? Role { get; set; }
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            NamedPipeServerStream pipe;
+            try
+            {
+                pipe = NamedPipeServerStreamAcl.Create(AgentPaths.PipeName, PipeDirection.InOut,
+                    NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
+                    64 * 1024, 64 * 1024, PipeAcl());
+                await pipe.WaitForConnectionAsync(ct);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (IOException e)
+            {
+                _log.LogWarning("Pipe error: {Message}", e.Message);
+                await Task.Delay(1000, ct).ContinueWith(_ => { }, CancellationToken.None);
+                continue;
+            }
+            _ = Task.Run(() => ServeAsync(pipe, ct), ct);
+        }
+    }
+
+    private static PipeSecurity PipeAcl()
+    {
+        var sec = new PipeSecurity();
+        sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+        sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+        sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        if (WindowsIdentity.GetCurrent().User is { } me) // dev runs as a normal user
+            sec.AddAccessRule(new PipeAccessRule(me, PipeAccessRights.FullControl, AccessControlType.Allow));
+        return sec;
+    }
+
+    /// <summary>"tray" / "native" from the caller's exe; null = not allowed.</summary>
+    private string? CallerRole(NamedPipeServerStream pipe)
+    {
+        if (AgentPaths.DevMode) return "*";
+        if (!Win32.GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out var pid)) return null;
+        var path = Win32.ProcessImagePath(pid);
+        if (path is null) return null;
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path))?.TrimEnd('\\');
+        if (!string.Equals(dir, _installDir, StringComparison.OrdinalIgnoreCase)) return null;
+        return Path.GetFileName(path).ToLowerInvariant() switch
+        {
+            "monitor.tray.exe" => "tray",
+            "monitor.nativehost.exe" => "native",
+            _ => null,
+        };
+    }
+
+    private async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken ct)
+    {
+        using (pipe)
+        {
+            var expected = CallerRole(pipe);
+            if (expected is null)
+            {
+                _log.LogWarning("Rejected pipe client from outside the install folder");
+                return;
+            }
+            using var channel = new PipeChannel(pipe);
+            var client = new Client(channel, expected);
+            try
+            {
+                while (await channel.ReadAsync(ct) is { } msg)
+                {
+                    if (client.Role is null)
+                    {
+                        if (msg.Type != PipeTypes.Hello || msg.Role is not ("tray" or "native")) return;
+                        if (client.ExpectedRole != "*" && client.ExpectedRole != msg.Role) return;
+                        client.Role = msg.Role;
+                        _clients[client] = 0;
+                        await channel.WriteAsync(_runtime.StatusMessage(), ct);
+                        continue;
+                    }
+                    await HandleAsync(client, msg, ct);
+                }
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or OperationCanceledException)
+            {
+            }
+            finally
+            {
+                _clients.TryRemove(client, out _);
+            }
+        }
+    }
+
+    private async Task HandleAsync(Client client, PipeMessage msg, CancellationToken ct)
+    {
+        switch (msg.Type)
+        {
+            case PipeTypes.Events when msg.Events is { Count: > 0 }:
+                if (!_runtime.Tracking) return;
+                var source = client.Role == "native" ? "web" : "app";
+                var events = msg.Events.Where(e => e.Source == source && e.EndedAt > e.StartedAt)
+                    .Take(5000)
+                    .Select(e => new ActivityEvent
+                    {
+                        Source = source,
+                        StartedAt = _runtime.ToServerTime(e.StartedAt),
+                        EndedAt = _runtime.ToServerTime(e.EndedAt),
+                        AppName = Cap(e.AppName, 500),
+                        WindowTitle = Cap(e.WindowTitle, 2000),
+                        Domain = Cap(e.Domain, 500),
+                        IsIdle = e.IsIdle,
+                    }).ToList();
+                if (events.Count > 0) _store.EnqueueEvents(events);
+                break;
+
+            case PipeTypes.Screenshot when client.Role == "tray" && msg.ImageBase64 is not null && msg.TakenAt is { } takenAt:
+                if (!_runtime.Tracking || !_runtime.Config.Tracking.ScreenshotEnabled) return;
+                if (msg.ImageBase64.Length > MaxImageBytes * 4 / 3 + 4) return;
+                byte[] bytes;
+                try { bytes = Convert.FromBase64String(msg.ImageBase64); }
+                catch (FormatException) { return; }
+                _store.EnqueueShot(_runtime.ToServerTime(takenAt), Math.Clamp(msg.MonitorCount ?? 1, 1, 16), bytes);
+                _signals.Upload.Set();
+                break;
+
+            case PipeTypes.Lid when client.Role == "tray" && msg.LidOpen is { } open:
+                _gaps.OnLid(open, msg.At ?? DateTimeOffset.UtcNow);
+                break;
+
+            case PipeTypes.UnlockRequest when client.Role == "tray" && !string.IsNullOrWhiteSpace(msg.ReasonCode):
+                await SendUnlockRequestAsync(msg.ReasonCode!, msg.ReasonText, ct);
+                break;
+        }
+    }
+
+    private async Task SendUnlockRequestAsync(string reasonCode, string? reasonText, CancellationToken ct)
+    {
+        if (_runtime.LockEventId is not { } lockId || !_runtime.Enrolled)
+        {
+            _runtime.SetLockError("Still connecting to the server. Check Wi-Fi and try again.");
+            _signals.RefreshState.Set();
+            return;
+        }
+        try
+        {
+            await _runtime.Api!.PostUnlockRequestAsync(lockId, reasonCode, Cap(reasonText, 1000), ct);
+            _runtime.SetUnlockPending();
+            _log.LogInformation("Unlock request sent for lock {LockEventId} ({Reason})", lockId, reasonCode);
+        }
+        catch (ApiException e) when (e.IsRetryable)
+        {
+            _runtime.SetLockError("No connection to the server. Connect to Wi-Fi and try again.");
+        }
+        catch (ApiException e)
+        {
+            _log.LogWarning("Unlock request refused: {Message}", e.Message);
+            _runtime.SetLockError("The request could not be sent. Please try again.");
+            _signals.RefreshState.Set();
+        }
+    }
+
+    private async Task BroadcastAsync()
+    {
+        var status = _runtime.StatusMessage();
+        foreach (var c in _clients.Keys)
+        {
+            try { await c.Channel.WriteAsync(status, CancellationToken.None); }
+            catch (Exception e) when (e is IOException or ObjectDisposedException) { _clients.TryRemove(c, out _); }
+        }
+    }
+
+    private static string? Cap(string? s, int max) => s is null ? null : s.Length <= max ? s : s[..max];
+}

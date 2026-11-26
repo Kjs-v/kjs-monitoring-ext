@@ -1,0 +1,153 @@
+"""Scheduled jobs. Run by `python -m app.scheduler` (prod) or inside the API in dev.
+
+Intervals are read from config/monitoring.yaml on every cycle, so changing the
+config changes the schedule without a restart.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+
+from sqlalchemy import delete, select
+
+from app.core.db import session_factory, utcnow
+from app.core.runtime_config import get_runtime_config
+from app.models import ActivityEvent, Alert, AuditLog, Device, DeviceState, Employee, Screenshot, WorkSession
+from app.services.alerts import raise_alert, resolve_alerts
+from app.services.attendance import minutes_in, working_intervals
+from app.services.crm_client import get_crm_client
+from app.services.crm_sync import delete_screenshot_files, poll_attendance, sync_employees
+from app.services.lock_engine import escalate_pending
+from app.services.reports import build_daily_summary
+
+log = logging.getLogger(__name__)
+
+
+async def job_poll_crm() -> None:
+    async with session_factory()() as db:
+        await poll_attendance(db, get_crm_client())
+
+
+async def job_sync_employees() -> None:
+    async with session_factory()() as db:
+        await sync_employees(db, get_crm_client())
+
+
+async def job_detect_offline() -> None:
+    now = utcnow()
+    rc = get_runtime_config()
+    async with session_factory()() as db:
+        devices = (await db.scalars(select(Device).where(Device.revoked_at.is_(None), Device.state == DeviceState.WORKING))).all()
+        for dev in devices:
+            emp = await db.get(Employee, dev.employee_id)
+            cfg = rc.effective(emp.department, emp.crm_employee_id)
+            offline_cut = now - timedelta(minutes=cfg.alerts.offline_after_min)
+            if dev.last_seen_at is None or dev.last_seen_at < offline_cut:
+                await raise_alert(
+                    db,
+                    "agent.offline",
+                    employee_id=emp.id,
+                    device_id=dev.id,
+                    data={"last_seen_at": dev.last_seen_at.isoformat() if dev.last_seen_at else None},
+                )
+            else:
+                await resolve_alerts(db, "agent.offline", device_id=dev.id)
+
+            if cfg.tracking.enabled and cfg.tracking.screenshot_enabled:
+                gap = timedelta(minutes=cfg.alerts.screenshot_gap_min)
+                worked = minutes_in(await working_intervals(db, emp, now - gap, now))
+                stale = dev.last_screenshot_at is None or dev.last_screenshot_at < now - gap
+                if stale and worked >= cfg.alerts.screenshot_gap_min - 0.5:
+                    await raise_alert(
+                        db,
+                        "agent.tampered",
+                        employee_id=emp.id,
+                        device_id=dev.id,
+                        data={
+                            "reason": "no_screenshots",
+                            "last_screenshot_at": dev.last_screenshot_at.isoformat() if dev.last_screenshot_at else None,
+                        },
+                    )
+                elif not stale:
+                    await resolve_alerts(db, "agent.tampered", device_id=dev.id)
+            if not dev.tray_alive:
+                await raise_alert(db, "agent.tampered", employee_id=emp.id, device_id=dev.id, data={"reason": "tray_not_running"})
+        await db.commit()
+
+
+async def job_escalate() -> None:
+    async with session_factory()() as db:
+        await escalate_pending(db)
+
+
+async def job_daily_summaries() -> None:
+    """Rebuild today's summary for everyone who worked today (and yesterday after midnight)."""
+    rc = get_runtime_config()
+    tz = rc.config.tz
+    now_local = utcnow().astimezone(tz)
+    days = [now_local.date()]
+    if now_local.hour < 2:
+        days.append(now_local.date() - timedelta(days=1))
+    async with session_factory()() as db:
+        since = utcnow() - timedelta(days=2)
+        emp_ids = set((await db.scalars(select(WorkSession.employee_id).where(WorkSession.punch_in_at >= since))).all())
+        for emp_id in emp_ids:
+            emp = await db.get(Employee, emp_id)
+            for day in days:
+                await build_daily_summary(db, emp, day)
+
+
+async def job_purge() -> None:
+    cfg = get_runtime_config().config
+    now = utcnow()
+    async with session_factory()() as db:
+        cutoff = now - timedelta(days=cfg.retention.screenshots_days)
+        while True:
+            shots = (await db.scalars(select(Screenshot).where(Screenshot.taken_at < cutoff).limit(500))).all()
+            if not shots:
+                break
+            for s in shots:
+                delete_screenshot_files(s)
+                await db.delete(s)
+            await db.commit()
+        await db.execute(delete(ActivityEvent).where(ActivityEvent.ended_at < now - timedelta(days=cfg.retention.activity_days)))
+        audit_cut = now - timedelta(days=cfg.retention.audit_days)
+        await db.execute(delete(AuditLog).where(AuditLog.at < audit_cut))
+        await db.execute(delete(Alert).where(Alert.resolved_at.is_not(None), Alert.created_at < audit_cut))
+        await db.commit()
+    log.info("Retention purge done")
+
+
+Job = Callable[[], Awaitable[None]]
+
+
+def _jobs() -> list[tuple[str, Job, Callable[[], float]]]:
+    rc = get_runtime_config()
+    return [
+        ("poll_crm", job_poll_crm, lambda: rc.config.crm.poll_seconds),
+        ("sync_employees", job_sync_employees, lambda: rc.config.crm.employee_sync_minutes * 60),
+        ("detect_offline", job_detect_offline, lambda: 60),
+        ("escalate", job_escalate, lambda: 60),
+        ("daily_summaries", job_daily_summaries, lambda: 15 * 60),
+        ("purge", job_purge, lambda: 6 * 3600),
+    ]
+
+
+async def _loop(name: str, job: Job, interval: Callable[[], float]) -> None:
+    while True:
+        started = asyncio.get_running_loop().time()
+        try:
+            await job()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("Job %s failed", name)
+        elapsed = asyncio.get_running_loop().time() - started
+        await asyncio.sleep(max(1.0, interval() - elapsed))
+
+
+def start_jobs() -> list[asyncio.Task]:
+    return [asyncio.create_task(_loop(name, job, iv), name=f"job:{name}") for name, job, iv in _jobs()]

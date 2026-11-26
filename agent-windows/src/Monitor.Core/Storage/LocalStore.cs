@@ -1,0 +1,236 @@
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+using Monitor.Core.Api;
+
+namespace Monitor.Core.Storage;
+
+public sealed record QueuedShot(long Id, DateTimeOffset TakenAt, int MonitorCount, string Path);
+
+public sealed record QueuedLockReport(long Id, DateTimeOffset ClosedAt, DateTimeOffset ReopenedAt);
+
+/// <summary>
+/// Local SQLite store: the offline upload queue (activity, screenshots, lock reports) and small key/value state
+/// (cached server state and config, last-alive time). Everything survives reboots and network loss.
+/// </summary>
+public sealed class LocalStore : IDisposable
+{
+    public const int MaxQueuedEvents = 200_000;
+    public const int MaxQueuedShots = 300;
+
+    private readonly SqliteConnection _db;
+    private readonly Lock _gate = new();
+    private readonly string _shotsDir;
+
+    public LocalStore(string databaseFile, string shotsDir)
+    {
+        _shotsDir = Directory.CreateDirectory(shotsDir).FullName;
+        _db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databaseFile, Pooling = false }.ToString());
+        _db.Open();
+        Exec("PRAGMA journal_mode=WAL;");
+        Exec("PRAGMA synchronous=NORMAL;");
+        Exec("""
+            CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS shots (id INTEGER PRIMARY KEY AUTOINCREMENT, taken_at TEXT NOT NULL,
+                                              monitor_count INTEGER NOT NULL, path TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS lock_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, closed_at TEXT NOT NULL,
+                                                     reopened_at TEXT NOT NULL);
+            """);
+    }
+
+    // ---- key / value ------------------------------------------------------------------------------------------
+    public string? Get(string key)
+    {
+        lock (_gate)
+        {
+            using var cmd = Cmd("SELECT value FROM kv WHERE key=$k", ("$k", key));
+            return cmd.ExecuteScalar() as string;
+        }
+    }
+
+    public void Set(string key, string? value)
+    {
+        lock (_gate)
+        {
+            using var cmd = value is null
+                ? Cmd("DELETE FROM kv WHERE key=$k", ("$k", key))
+                : Cmd("INSERT INTO kv(key,value) VALUES($k,$v) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      ("$k", key), ("$v", value));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public T? GetJson<T>(string key) where T : class
+    {
+        var s = Get(key);
+        if (s is null) return null;
+        try { return Json.Deserialize<T>(s); }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
+    public void SetJson<T>(string key, T? value) where T : class => Set(key, value is null ? null : Json.Serialize(value));
+
+    public DateTimeOffset? GetTime(string key) =>
+        Get(key) is { } s && DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t : null;
+
+    public void SetTime(string key, DateTimeOffset? value) => Set(key, value?.ToUniversalTime().ToString("O"));
+
+    // ---- activity events --------------------------------------------------------------------------------------
+    public void EnqueueEvents(IEnumerable<ActivityEvent> events)
+    {
+        lock (_gate)
+        {
+            using var tx = _db.BeginTransaction();
+            foreach (var e in events)
+            {
+                using var cmd = Cmd("INSERT INTO events(json) VALUES($j)", ("$j", Json.Serialize(e)));
+                cmd.Transaction = tx;
+                cmd.ExecuteNonQuery();
+            }
+            // Bounded queue: drop the oldest when offline for a very long time.
+            using (var trim = Cmd("DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events) - $max", ("$max", MaxQueuedEvents)))
+            {
+                trim.Transaction = tx;
+                trim.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
+    public (long MaxId, List<ActivityEvent> Events) PeekEvents(int max)
+    {
+        lock (_gate)
+        {
+            var list = new List<ActivityEvent>();
+            long maxId = 0;
+            using var cmd = Cmd("SELECT id, json FROM events ORDER BY id LIMIT $n", ("$n", max));
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                maxId = r.GetInt64(0);
+                if (Json.Deserialize<ActivityEvent>(r.GetString(1)) is { } e) list.Add(e);
+            }
+            return (maxId, list);
+        }
+    }
+
+    public void DeleteEventsUpTo(long maxId)
+    {
+        lock (_gate)
+        {
+            using var cmd = Cmd("DELETE FROM events WHERE id <= $id", ("$id", maxId));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // ---- screenshots ------------------------------------------------------------------------------------------
+    public void EnqueueShot(DateTimeOffset takenAt, int monitorCount, byte[] jpeg)
+    {
+        var path = Path.Combine(_shotsDir, $"{takenAt.UtcDateTime:yyyyMMddHHmmss}-{Guid.NewGuid():N}.jpg");
+        File.WriteAllBytes(path, jpeg);
+        List<string> dropped = [];
+        lock (_gate)
+        {
+            using (var cmd = Cmd("INSERT INTO shots(taken_at, monitor_count, path) VALUES($t,$m,$p)",
+                                 ("$t", takenAt.ToUniversalTime().ToString("O")), ("$m", monitorCount), ("$p", path)))
+                cmd.ExecuteNonQuery();
+            using (var old = Cmd("SELECT id, path FROM shots ORDER BY id DESC LIMIT -1 OFFSET $max", ("$max", MaxQueuedShots)))
+            using (var r = old.ExecuteReader())
+                while (r.Read()) dropped.Add(r.GetString(1));
+            using (var del = Cmd("DELETE FROM shots WHERE id NOT IN (SELECT id FROM shots ORDER BY id DESC LIMIT $max)", ("$max", MaxQueuedShots)))
+                del.ExecuteNonQuery();
+        }
+        foreach (var p in dropped) TryDelete(p);
+    }
+
+    public QueuedShot? PeekShot()
+    {
+        lock (_gate)
+        {
+            using var cmd = Cmd("SELECT id, taken_at, monitor_count, path FROM shots ORDER BY id LIMIT 1");
+            using var r = cmd.ExecuteReader();
+            if (!r.Read()) return null;
+            return new QueuedShot(r.GetInt64(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture),
+                                  r.GetInt32(2), r.GetString(3));
+        }
+    }
+
+    public void DeleteShot(QueuedShot shot)
+    {
+        lock (_gate)
+        {
+            using var cmd = Cmd("DELETE FROM shots WHERE id=$id", ("$id", shot.Id));
+            cmd.ExecuteNonQuery();
+        }
+        TryDelete(shot.Path);
+    }
+
+    // ---- lock reports -----------------------------------------------------------------------------------------
+    public void EnqueueLockReport(DateTimeOffset closedAt, DateTimeOffset reopenedAt)
+    {
+        lock (_gate)
+        {
+            using var cmd = Cmd("INSERT INTO lock_reports(closed_at, reopened_at) VALUES($c,$r)",
+                                ("$c", closedAt.ToUniversalTime().ToString("O")), ("$r", reopenedAt.ToUniversalTime().ToString("O")));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public QueuedLockReport? PeekLockReport()
+    {
+        lock (_gate)
+        {
+            using var cmd = Cmd("SELECT id, closed_at, reopened_at FROM lock_reports ORDER BY id LIMIT 1");
+            using var r = cmd.ExecuteReader();
+            if (!r.Read()) return null;
+            return new QueuedLockReport(r.GetInt64(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture),
+                                        DateTimeOffset.Parse(r.GetString(2), CultureInfo.InvariantCulture));
+        }
+    }
+
+    public void DeleteLockReport(long id)
+    {
+        lock (_gate)
+        {
+            using var cmd = Cmd("DELETE FROM lock_reports WHERE id=$id", ("$id", id));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public int LockReportCount() => Count("lock_reports");
+
+    public int QueueLength() => Count("events") + Count("shots") + Count("lock_reports");
+
+    private int Count(string table)
+    {
+        lock (_gate)
+        {
+            using var cmd = Cmd($"SELECT COUNT(*) FROM {table}");
+            return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------------------------
+    private void Exec(string sql)
+    {
+        using var cmd = Cmd(sql);
+        cmd.ExecuteNonQuery();
+    }
+
+    private SqliteCommand Cmd(string sql, params (string Name, object Value)[] args)
+    {
+        var cmd = _db.CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var (n, v) in args) cmd.Parameters.AddWithValue(n, v);
+        return cmd;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    public void Dispose() => _db.Dispose();
+}

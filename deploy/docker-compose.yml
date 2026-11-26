@@ -1,0 +1,75 @@
+# Production stack for the KVM 2 VPS.
+#
+#   cp .env.example .env   # fill in secrets
+#   docker compose up -d --build
+#   docker compose exec api python -m app.cli create-admin --email you@company.com --name "Owner" --role owner
+#
+# Central behaviour config: ./config/monitoring.yaml (created on first start).
+# Edit it in place on the server -- changes apply within ~5 s, no restart.
+
+name: monitoring
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: monitoring
+      POSTGRES_USER: monitoring
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - /data/postgres:/var/lib/postgresql/data
+    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=2GB", "-c", "max_connections=60"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U monitoring"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb"]
+
+  api:
+    build: ../backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://monitoring:${POSTGRES_PASSWORD}@postgres:5432/monitoring
+      REDIS_URL: redis://redis:6379/0
+      CONFIG_PATH: /app/config/monitoring.yaml
+      SCREENSHOT_DIR: /data/screenshots
+      RUN_SCHEDULER_IN_API: "false"
+    volumes:
+      - ./config:/app/config
+      - /data/screenshots:/data/screenshots
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  scheduler:
+    build: ../backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://monitoring:${POSTGRES_PASSWORD}@postgres:5432/monitoring
+      REDIS_URL: redis://redis:6379/0
+      CONFIG_PATH: /app/config/monitoring.yaml
+      SCREENSHOT_DIR: /data/screenshots
+    command: ["python", "-m", "app.scheduler"]
+    volumes:
+      - ./config:/app/config
+      - /data/screenshots:/data/screenshots
+    depends_on:
+      api: { condition: service_started }
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./nginx/monitoring.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+      - ./www:/usr/share/nginx/html:ro        # dashboard build + extension update files
+    depends_on: [api]

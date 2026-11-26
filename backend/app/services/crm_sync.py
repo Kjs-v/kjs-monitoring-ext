@@ -1,0 +1,213 @@
+"""Polling the CRM and applying attendance changes."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable
+from datetime import datetime
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import utcnow
+from app.core.settings import get_settings
+from app.models import (
+    ActivityEvent,
+    Break,
+    CrmEvent,
+    CrmSyncState,
+    Device,
+    Employee,
+    Screenshot,
+    WorkSession,
+)
+from app.services.alerts import raise_alert, resolve_alerts
+from app.services.attendance import refresh_device_states, working_intervals
+from app.services.crm_client import AttendanceChange, CrmClient, CrmError
+
+log = logging.getLogger(__name__)
+
+ALERT_AFTER_FAILURES = 3
+
+
+async def _open_session(db: AsyncSession, employee_id: int, at: datetime) -> WorkSession | None:
+    return await db.scalar(
+        select(WorkSession)
+        .where(WorkSession.employee_id == employee_id, WorkSession.punch_out_at.is_(None), WorkSession.punch_in_at <= at)
+        .order_by(WorkSession.punch_in_at.desc())
+        .limit(1)
+    )
+
+
+async def _open_break(db: AsyncSession, session_id: int) -> Break | None:
+    return await db.scalar(
+        select(Break).where(Break.work_session_id == session_id, Break.end_at.is_(None)).order_by(Break.start_at.desc()).limit(1)
+    )
+
+
+async def apply_changes(db: AsyncSession, changes: Iterable[AttendanceChange]) -> dict[int, datetime]:
+    """Apply CRM changes idempotently. Returns {employee_id: earliest change time}."""
+    affected: dict[int, datetime] = {}
+    for ch in sorted(changes, key=lambda c: c.at):
+        if await db.scalar(select(CrmEvent.id).where(CrmEvent.crm_event_id == ch.id)):
+            continue
+        db.add(CrmEvent(crm_event_id=ch.id, crm_employee_id=ch.employee_id, event=ch.event, at=ch.at, break_type=ch.break_type))
+        emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == ch.employee_id))
+        if emp is None:
+            log.warning("CRM event %s for unknown employee %s (stored, not applied)", ch.id, ch.employee_id)
+            continue
+        session = await _open_session(db, emp.id, ch.at)
+        if ch.event == "punch_in":
+            if session is None:
+                db.add(WorkSession(employee_id=emp.id, punch_in_at=ch.at))
+        elif ch.event == "punch_out":
+            if session is not None:
+                br = await _open_break(db, session.id)
+                if br is not None:
+                    br.end_at = ch.at
+                session.punch_out_at = ch.at
+        elif ch.event == "break_start":
+            if session is not None and await _open_break(db, session.id) is None:
+                db.add(Break(work_session_id=session.id, type=ch.break_type, start_at=ch.at))
+        elif ch.event == "break_end":
+            if session is not None:
+                br = await _open_break(db, session.id)
+                if br is not None:
+                    br.end_at = ch.at
+        # "leave": nothing to store; no punch-in means OFF_DUTY.
+        await db.flush()
+        affected[emp.id] = min(affected.get(emp.id, ch.at), ch.at)
+    return affected
+
+
+async def purge_outside_working(db: AsyncSession, employee: Employee, start: datetime, end: datetime) -> int:
+    """Delete activity and screenshots captured in [start, end) outside working time
+    (e.g. between the real break start and the moment the poll noticed it)."""
+    intervals = await working_intervals(db, employee, start, end)
+    device_ids = [d.id for d in (await db.scalars(select(Device).where(Device.employee_id == employee.id))).all()]
+    if not device_ids:
+        return 0
+    removed = 0
+    events = (
+        await db.scalars(
+            select(ActivityEvent).where(
+                ActivityEvent.device_id.in_(device_ids), ActivityEvent.ended_at > start, ActivityEvent.started_at < end
+            )
+        )
+    ).all()
+    for ev in events:
+        inside = [iv for iv in intervals if iv.overlaps(ev.started_at, ev.ended_at)]
+        if not inside:
+            await db.delete(ev)
+            removed += 1
+            continue
+        # Trim to the first working interval it overlaps (spans are short, ~2 min).
+        iv = inside[0]
+        ev.started_at, ev.ended_at = max(ev.started_at, iv.start), min(ev.ended_at, iv.end)
+    shots = (
+        await db.scalars(
+            select(Screenshot).where(
+                Screenshot.device_id.in_(device_ids), Screenshot.taken_at >= start, Screenshot.taken_at < end
+            )
+        )
+    ).all()
+    for shot in shots:
+        if not any(iv.contains(shot.taken_at) for iv in intervals):
+            delete_screenshot_files(shot)
+            await db.delete(shot)
+            removed += 1
+    return removed
+
+
+def delete_screenshot_files(shot: Screenshot) -> None:
+    base = get_settings().screenshot_dir
+    for rel in (shot.storage_path, shot.thumb_path):
+        try:
+            (Path(base) / rel).unlink(missing_ok=True)
+        except OSError:
+            log.warning("Could not delete %s", rel)
+
+
+async def _after_apply(db: AsyncSession, affected: dict[int, datetime]) -> None:
+    now = utcnow()
+    for emp_id, since in affected.items():
+        emp = await db.get(Employee, emp_id)
+        if emp is not None and since < now:
+            await purge_outside_working(db, emp, since, now)
+    await db.commit()
+    await refresh_device_states(db, affected.keys())
+
+
+async def _sync_state(db: AsyncSession, key: str) -> CrmSyncState:
+    st = await db.get(CrmSyncState, key)
+    if st is None:
+        st = CrmSyncState(key=key, consecutive_failures=0)
+        db.add(st)
+        await db.flush()
+    return st
+
+
+async def poll_attendance(db: AsyncSession, client: CrmClient) -> bool:
+    st = await _sync_state(db, "attendance")
+    try:
+        batch = await client.attendance_changes(st.cursor)
+    except CrmError as e:
+        st.consecutive_failures = (st.consecutive_failures or 0) + 1
+        st.last_error = str(e)[:2000]
+        if st.consecutive_failures >= ALERT_AFTER_FAILURES:
+            await raise_alert(db, "crm.sync_failed", data={"error": st.last_error, "failures": st.consecutive_failures})
+        await db.commit()
+        log.warning("CRM poll failed (%s): %s", st.consecutive_failures, e)
+        return False
+    affected = await apply_changes(db, batch.changes)
+    st.cursor, st.last_ok_at, st.last_error, st.consecutive_failures = batch.cursor, utcnow(), None, 0
+    await resolve_alerts(db, "crm.sync_failed")
+    await _after_apply(db, affected)
+    return True
+
+
+async def crm_is_healthy(db: AsyncSession) -> bool:
+    st = await db.get(CrmSyncState, "attendance")
+    return st is None or (st.consecutive_failures or 0) < ALERT_AFTER_FAILURES
+
+
+async def refresh_employee(db: AsyncSession, client: CrmClient, employee: Employee, start: datetime, end: datetime) -> bool:
+    """Fresh poll for one employee (used right before a lock decision)."""
+    try:
+        changes = await client.attendance_for(employee.crm_employee_id, start, end)
+    except CrmError as e:
+        log.warning("CRM refresh for %s failed: %s", employee.crm_employee_id, e)
+        return False
+    affected = await apply_changes(db, changes)
+    await _after_apply(db, affected)
+    return True
+
+
+async def sync_employees(db: AsyncSession, client: CrmClient) -> int:
+    try:
+        people = await client.employees()
+    except CrmError as e:
+        log.warning("Employee sync failed: %s", e)
+        return 0
+    by_crm: dict[str, Employee] = {e.crm_employee_id: e for e in (await db.scalars(select(Employee))).all()}
+    now = utcnow()
+    for p in people:
+        emp = by_crm.get(p.employee_id)
+        if emp is None:
+            emp = Employee(crm_employee_id=p.employee_id, name=p.name)
+            db.add(emp)
+            by_crm[p.employee_id] = emp
+        emp.name, emp.email, emp.department, emp.status = p.name, p.email, p.department, p.status
+    await db.flush()
+    for p in people:
+        emp = by_crm[p.employee_id]
+        emp.manager_id = by_crm[p.manager_id].id if p.manager_id in by_crm else None
+        emp.backup_approver_id = by_crm[p.backup_approver_id].id if p.backup_approver_id in by_crm else None
+        if p.status != "active":
+            for dev in (await db.scalars(select(Device).where(Device.employee_id == emp.id, Device.revoked_at.is_(None)))).all():
+                dev.revoked_at = now
+    st = await _sync_state(db, "employees")
+    st.last_ok_at = now
+    await db.commit()
+    return len(people)

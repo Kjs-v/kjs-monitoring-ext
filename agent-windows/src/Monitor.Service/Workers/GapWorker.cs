@@ -1,0 +1,96 @@
+using Monitor.Core.Storage;
+using Monitor.Core.Tracking;
+
+namespace Monitor.Service.Workers;
+
+/// <summary>
+/// Detects how long the laptop was closed, asleep or switched off:
+/// <list type="bullet">
+/// <item>boot / service start: gap = now − persisted last_alive_at</item>
+/// <item>sleep / hibernate: the wall clock jumps between two ticks (also triggered by resume power events)</item>
+/// <item>lid closed while the laptop stays awake: lid close/open from the tray app</item>
+/// </list>
+/// Gaps longer than lock.threshold_min are queued as lock reports; the server decides.
+/// </summary>
+public sealed class GapWorker(
+    AgentRuntime runtime, LocalStore store, Signals signals, ILogger<GapWorker> log) : BackgroundService
+{
+    private static readonly TimeSpan Tick = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan JumpThreshold = TimeSpan.FromSeconds(90);
+    private readonly Lock _gate = new();
+    private DateTimeOffset _lastTick;
+    private string _stateAtTick = "";
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        lock (_gate)
+        {
+            if (store.GetTime("last_alive") is { } lastAlive)
+                HandleGap(lastAlive, now, store.Get("state_at_alive") ?? runtime.State, "boot");
+            MarkAlive(now);
+        }
+        while (!ct.IsCancellationRequested)
+        {
+            try { await signals.GapCheck.WaitAsync(Tick, ct); }
+            catch (OperationCanceledException) { return; }
+            now = DateTimeOffset.UtcNow;
+            lock (_gate)
+            {
+                if (now - _lastTick > JumpThreshold) HandleGap(_lastTick, now, _stateAtTick, "sleep");
+                MarkAlive(now);
+            }
+        }
+    }
+
+    /// <summary>System is going to sleep: remember the exact time.</summary>
+    public void OnSuspend()
+    {
+        lock (_gate) MarkAlive(DateTimeOffset.UtcNow);
+    }
+
+    public void OnResume() => signals.GapCheck.Set();
+
+    /// <summary>Lid switch from the tray app (laptop may stay awake with the lid closed).</summary>
+    public void OnLid(bool open, DateTimeOffset at)
+    {
+        lock (_gate)
+        {
+            if (!open)
+            {
+                store.SetTime("lid_closed_at", at);
+                store.Set("state_at_lid", runtime.State);
+                return;
+            }
+            if (store.GetTime("lid_closed_at") is { } closedAt)
+            {
+                HandleGap(closedAt, at, store.Get("state_at_lid") ?? runtime.State, "lid");
+                store.SetTime("lid_closed_at", null);
+            }
+        }
+    }
+
+    private void MarkAlive(DateTimeOffset now)
+    {
+        _lastTick = now;
+        _stateAtTick = runtime.State;
+        store.SetTime("last_alive", now);
+        store.Set("state_at_alive", _stateAtTick);
+    }
+
+    private void HandleGap(DateTimeOffset closedAt, DateTimeOffset reopenedAt, string stateAtClose, string kind)
+    {
+        var trimmed = GapRules.Trim(closedAt, reopenedAt, store.GetTime("last_gap_end"));
+        if (trimmed is null) return;
+        (closedAt, reopenedAt) = trimmed.Value;
+        var gap = reopenedAt - closedAt;
+        var cfg = runtime.Config.Lock;
+        if (!GapRules.ShouldReport(gap, cfg)) return;
+
+        store.SetTime("last_gap_end", reopenedAt);
+        store.EnqueueLockReport(runtime.ToServerTime(closedAt), runtime.ToServerTime(reopenedAt));
+        log.LogInformation("Gap of {Minutes:F1} min detected ({Kind}); state at close {State}", gap.TotalMinutes, kind, stateAtClose);
+        if (GapRules.LockImmediately(gap, stateAtClose, cfg)) runtime.BeginLocalCheck();
+        signals.Upload.Set();
+    }
+}

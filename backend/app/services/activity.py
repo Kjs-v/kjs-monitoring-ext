@@ -1,0 +1,92 @@
+"""Activity ingestion and productivity categorisation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from fnmatch import fnmatch
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import utcnow
+from app.core.runtime_config import MonitoringConfig, get_runtime_config
+from app.models import ActivityEvent, Device, Employee
+from app.services.attendance import working_intervals
+
+
+def _domain_matches(domain: str, pattern: str) -> bool:
+    d, p = domain.lower().lstrip("."), pattern.lower().lstrip(".")
+    if p.startswith("www."):
+        p = p[4:]
+    if d.startswith("www."):
+        d = d[4:]
+    return d == p or d.endswith("." + p)
+
+
+def categorize(cfg: MonitoringConfig, department: str | None, source: str, app_name: str | None, domain: str | None) -> str:
+    rules = cfg.categories.rules
+    ordered = [r for r in rules if r.department and r.department == department] + [r for r in rules if not r.department]
+    for r in ordered:
+        if r.match == "app" and source == "app" and app_name and fnmatch(app_name.lower(), r.pattern.lower()):
+            return r.category
+        if r.match == "domain" and domain and _domain_matches(domain, r.pattern):
+            return r.category
+    return cfg.categories.default
+
+
+@dataclass
+class IncomingEvent:
+    source: str
+    started_at: datetime
+    ended_at: datetime
+    app_name: str | None = None
+    window_title: str | None = None
+    domain: str | None = None
+    is_idle: bool = False
+
+
+async def ingest_events(db: AsyncSession, device: Device, events: list[IncomingEvent]) -> int:
+    """Store events, keeping only the parts that fall inside working time."""
+    if not events:
+        return 0
+    emp = await db.get(Employee, device.employee_id)
+    assert emp is not None
+    cfg = get_runtime_config().effective(emp.department, emp.crm_employee_id)
+    if not cfg.tracking.enabled:
+        return 0
+    now = utcnow()
+    valid = [
+        e
+        for e in events
+        if e.ended_at > e.started_at
+        and e.ended_at <= now + timedelta(minutes=5)
+        and e.ended_at - e.started_at <= timedelta(hours=12)
+    ]
+    if not valid:
+        return 0
+    start = min(e.started_at for e in valid)
+    end = max(e.ended_at for e in valid)
+    intervals = await working_intervals(db, emp, start, end)
+    stored = 0
+    for e in valid:
+        category = None if e.is_idle else categorize(cfg, emp.department, e.source, e.app_name, e.domain)
+        for iv in intervals:
+            s, t = max(e.started_at, iv.start), min(e.ended_at, iv.end)
+            if t <= s:
+                continue
+            db.add(
+                ActivityEvent(
+                    device_id=device.id,
+                    started_at=s,
+                    ended_at=t,
+                    source=e.source,
+                    app_name=(e.app_name or None) and e.app_name[:200],
+                    window_title=(e.window_title or None) and e.window_title[:500],
+                    domain=(e.domain or None) and e.domain.lower()[:255],
+                    is_idle=e.is_idle,
+                    category=category,
+                )
+            )
+            stored += 1
+    await db.commit()
+    return stored

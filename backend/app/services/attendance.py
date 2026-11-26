@@ -1,0 +1,148 @@
+"""Working-time intervals and device state, derived from CRM attendance."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.db import utcnow
+from app.core.runtime_config import get_runtime_config
+from app.models import Device, DeviceState, Employee, LockEvent, LockStatus, WorkSession
+from app.services.realtime import hub
+
+
+@dataclass(frozen=True)
+class Interval:
+    start: datetime
+    end: datetime
+
+    def overlaps(self, start: datetime, end: datetime) -> bool:
+        return self.start < end and start < self.end
+
+    def contains(self, at: datetime) -> bool:
+        return self.start <= at < self.end
+
+
+def subtract(base: Interval, cuts: Iterable[Interval]) -> list[Interval]:
+    parts = [base]
+    for cut in sorted(cuts, key=lambda c: c.start):
+        nxt: list[Interval] = []
+        for p in parts:
+            if not p.overlaps(cut.start, cut.end):
+                nxt.append(p)
+                continue
+            if p.start < cut.start:
+                nxt.append(Interval(p.start, cut.start))
+            if cut.end < p.end:
+                nxt.append(Interval(cut.end, p.end))
+        parts = nxt
+    return parts
+
+
+def clip(intervals: Sequence[Interval], start: datetime, end: datetime) -> list[Interval]:
+    out = []
+    for iv in intervals:
+        s, e = max(iv.start, start), min(iv.end, end)
+        if e > s:
+            out.append(Interval(s, e))
+    return out
+
+
+def minutes_in(intervals: Sequence[Interval]) -> float:
+    return sum((iv.end - iv.start).total_seconds() for iv in intervals) / 60
+
+
+async def _sessions(db: AsyncSession, employee_id: int, start: datetime, end: datetime) -> list[WorkSession]:
+    q = (
+        select(WorkSession)
+        .where(
+            WorkSession.employee_id == employee_id,
+            WorkSession.punch_in_at < end,
+            or_(WorkSession.punch_out_at.is_(None), WorkSession.punch_out_at > start),
+        )
+        .options(selectinload(WorkSession.breaks))
+        .order_by(WorkSession.punch_in_at)
+    )
+    return list((await db.scalars(q)).all())
+
+
+async def working_intervals(db: AsyncSession, employee: Employee, start: datetime, end: datetime) -> list[Interval]:
+    """Times inside [start, end) when the employee was punched in and not on a pausing break."""
+    cfg = get_runtime_config().effective(employee.department, employee.crm_employee_id)
+    result: list[Interval] = []
+    for ws in await _sessions(db, employee.id, start, end):
+        session_iv = Interval(ws.punch_in_at, ws.punch_out_at or end)
+        cuts = [Interval(b.start_at, b.end_at or end) for b in ws.breaks if cfg.attendance.pauses(b.type)]
+        result.extend(subtract(session_iv, cuts))
+    return clip(sorted(result, key=lambda i: i.start), start, end)
+
+
+async def attendance_state(db: AsyncSession, employee: Employee, at: datetime | None = None) -> DeviceState:
+    at = at or utcnow()
+    cfg = get_runtime_config().effective(employee.department, employee.crm_employee_id)
+    q = (
+        select(WorkSession)
+        .where(
+            WorkSession.employee_id == employee.id,
+            WorkSession.punch_in_at <= at,
+            or_(WorkSession.punch_out_at.is_(None), WorkSession.punch_out_at > at),
+        )
+        .options(selectinload(WorkSession.breaks))
+        .order_by(WorkSession.punch_in_at.desc())
+        .limit(1)
+    )
+    ws = await db.scalar(q)
+    if ws is None:
+        return DeviceState.OFF_DUTY
+    for b in ws.breaks:
+        if b.start_at <= at and (b.end_at is None or b.end_at > at) and cfg.attendance.pauses(b.type):
+            return DeviceState.BREAK
+    return DeviceState.WORKING
+
+
+async def state_message(device: Device) -> dict:
+    return {"type": "state.changed", "state": device.state, "at": utcnow().isoformat()}
+
+
+async def refresh_device_states(db: AsyncSession, employee_ids: Iterable[int]) -> list[Device]:
+    """Recompute device state from attendance, apply lock rules, push changes. Commits."""
+    ids = set(employee_ids)
+    if not ids:
+        return []
+    now = utcnow()
+    employees = (await db.scalars(select(Employee).where(Employee.id.in_(ids)).options(selectinload(Employee.devices)))).all()
+    changed: list[Device] = []
+    for emp in employees:
+        cfg = get_runtime_config().effective(emp.department, emp.crm_employee_id)
+        desired = await attendance_state(db, emp, now)
+        for dev in emp.devices:
+            if dev.revoked_at is not None:
+                continue
+            if dev.state == DeviceState.LOCKED:
+                if desired == DeviceState.OFF_DUTY and cfg.lock.release_on_punch_out:
+                    open_locks = (
+                        await db.scalars(
+                            select(LockEvent).where(
+                                LockEvent.device_id == dev.id,
+                                LockEvent.status.in_([LockStatus.LOCKED, LockStatus.PENDING, LockStatus.REJECTED]),
+                            )
+                        )
+                    ).all()
+                    for le in open_locks:
+                        le.status = LockStatus.RELEASED
+                        le.unlocked_at = now
+                    dev.state = DeviceState.OFF_DUTY
+                    changed.append(dev)
+                continue  # a break never unlocks a laptop
+            if dev.state != desired:
+                dev.state = desired
+                changed.append(dev)
+    await db.commit()
+    for dev in changed:
+        await hub.send(dev.id, await state_message(dev))
+    return changed
