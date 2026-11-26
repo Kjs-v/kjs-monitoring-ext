@@ -33,3 +33,4 @@ obj/
 Thumbs.db
 .vscode/
 .idea/
+*.tsbuildinfo
