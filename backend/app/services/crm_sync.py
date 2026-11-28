@@ -23,6 +23,7 @@ from app.models import (
     WorkSession,
 )
 from app.services.alerts import raise_alert, resolve_alerts
+from app.services import crm_push  # noqa: F401  (registers the push-to-CRM listeners)
 from app.services.attendance import refresh_device_states, working_intervals
 from app.services.crm_client import AttendanceChange, CrmClient, CrmEmployee, CrmError
 
