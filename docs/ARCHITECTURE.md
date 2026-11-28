@@ -373,6 +373,12 @@ Interactive docs (dev/staging): `http://<server>/api/docs`.
 | POST | `/api/crm/employees/push` | `{employees:[…]}`: just the people the CRM changed (approved, disabled, new manager). Only `exited` revokes laptops |
 | GET | `/api/crm/sso?token=<jwt>` | Browser SSO into the dashboard: HS256 JWT `{sub: crm_employee_id, iat, exp}` signed with `CRM_SSO_SECRET`; `exp − iat` ≤ 5 min (required) |
 
+**We push to the CRM too** (`app/services/crm_push.py`): the moment a transaction that adds an alert, changes a
+laptop's state, or creates/decides an unlock request commits, `POST {CRM_BASE_URL}/api/monitoring/push`
+`{alerts:[…], devices:[…], unlock_requests:[…]}` (CRM employee ids, `X-Api-Key` = `CRM_API_KEY`). The CRM rings the
+right bells and reloads open monitoring pages at once. Only with `CRM_MODE=api`; a failed push is logged, never
+fails our work, and the CRM catches up on alerts by itself.
+
 ### 7.3 What the CRM must provide (Option A — API, header `X-Api-Key`)
 
 | Method | Path | Returns |
