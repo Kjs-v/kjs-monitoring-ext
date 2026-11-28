@@ -72,6 +72,23 @@ def _parse_change(item: dict) -> AttendanceChange:
     )
 
 
+def parse_employee(e: dict) -> CrmEmployee:
+    return CrmEmployee(
+        employee_id=str(e["employee_id"]),
+        name=e["name"],
+        email=e.get("email"),
+        department=e.get("department"),
+        manager_id=str(e["manager_id"]) if e.get("manager_id") else None,
+        backup_approver_id=str(e["backup_approver_id"]) if e.get("backup_approver_id") else None,
+        status=e.get("status", "active"),
+    )
+
+
+def parse_change(item: dict) -> AttendanceChange:
+    """Public name of _parse_change, for the push endpoint."""
+    return _parse_change(item)
+
+
 class CrmApiClient:
     def __init__(self, base_url: str, api_key: str, timeout: float = 10.0, transport: httpx.AsyncBaseTransport | None = None):
         if not base_url:
@@ -109,18 +126,7 @@ class CrmApiClient:
     async def employees(self) -> list[CrmEmployee]:
         data = await self._get("/api/employees", {})
         items = data.get("employees", []) if isinstance(data, dict) else data
-        return [
-            CrmEmployee(
-                employee_id=str(e["employee_id"]),
-                name=e["name"],
-                email=e.get("email"),
-                department=e.get("department"),
-                manager_id=str(e["manager_id"]) if e.get("manager_id") else None,
-                backup_approver_id=str(e["backup_approver_id"]) if e.get("backup_approver_id") else None,
-                status=e.get("status", "active"),
-            )
-            for e in items
-        ]
+        return [parse_employee(e) for e in items]
 
 
 class CrmDbClient:

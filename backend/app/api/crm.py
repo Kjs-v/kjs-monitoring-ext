@@ -14,8 +14,8 @@ from app.api.schemas import DecisionIn
 from app.core.security import create_jwt
 from app.core.settings import get_settings
 from app.models import AdminUser, Employee
-from app.services.crm_client import get_crm_client
-from app.services.crm_sync import poll_attendance
+from app.services.crm_client import CrmError, get_crm_client, parse_change, parse_employee
+from app.services.crm_sync import apply_employees, apply_pushed, poll_attendance
 from app.services.lock_engine import LockError, decide
 
 router = APIRouter(prefix="/api/crm", tags=["crm"], dependencies=[Depends(require_crm)])
@@ -68,6 +68,37 @@ async def decide_unlock(
     except LockError as e:
         raise HTTPException(e.status_code, str(e)) from e
     return {"id": req.id, "decision": req.decision, "decided_at": req.decided_at}
+
+
+MAX_PUSH_ITEMS = 500  # one CRM save writes a handful; a security limit, not a tunable
+
+
+def _items(body: dict, key: str) -> list[dict]:
+    items = body.get(key)
+    if not isinstance(items, list) or len(items) > MAX_PUSH_ITEMS:
+        raise HTTPException(422, f"`{key}` must be a list of at most {MAX_PUSH_ITEMS} items")
+    return items
+
+
+@router.post("/attendance/push")
+async def push_attendance(body: dict, db: AsyncSession = DB):
+    """The CRM sends attendance events the moment it saves them (no polling delay). The 30 s poll stays as a
+    safety net: an event that arrives both ways is applied once (crm_events)."""
+    try:
+        changes = [parse_change(c) for c in _items(body, "changes")]
+    except (KeyError, TypeError, ValueError, CrmError) as e:
+        raise HTTPException(422, f"bad change: {e}") from e
+    return {"applied": await apply_pushed(db, get_crm_client(), changes)}
+
+
+@router.post("/employees/push")
+async def push_employees(body: dict, db: AsyncSession = DB):
+    """The CRM sends the people it just changed (approved, disabled, new manager): no 15-minute wait."""
+    try:
+        people = [parse_employee(e) for e in _items(body, "employees")]
+    except (KeyError, TypeError, ValueError) as e:
+        raise HTTPException(422, f"bad employee: {e}") from e
+    return {"synced": await apply_employees(db, people)}
 
 
 @router.post("/attendance/sync-now")
