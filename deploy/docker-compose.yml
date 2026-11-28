@@ -4,6 +4,9 @@
 #   docker compose up -d --build
 #   docker compose exec api python -m app.cli create-admin --email you@company.com --name "Owner" --role owner
 #
+# Shared with the CRM (kjs_m): a private network only the two API containers (and our scheduler) join.
+#   once:  docker network create kjs_mon      (kjs_m: deploy/docker-compose.monitoring.yml joins it too)
+#
 # Central behaviour config: ./config/monitoring.yaml (created on first start).
 # Edit it in place on the server -- changes apply within ~5 s, no restart.
 
@@ -43,6 +46,10 @@ services:
     volumes:
       - ./config:/app/config
       - /data/screenshots:/data/screenshots
+    networks:
+      default: {}
+      kjs_mon:
+        aliases: [mon-api]   # the CRM pushes here: MONITORING_BASE_URL=http://mon-api:8000
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
@@ -60,6 +67,7 @@ services:
     volumes:
       - ./config:/app/config
       - /data/screenshots:/data/screenshots
+    networks: [default, kjs_mon]   # polls the CRM at http://kjs-backend:8000 (the safety net)
     depends_on:
       api: { condition: service_started }
 
@@ -73,3 +81,7 @@ services:
       - /var/www/certbot:/var/www/certbot:ro
       - ./www:/usr/share/nginx/html:ro        # dashboard build + extension update files
     depends_on: [api]
+
+networks:
+  kjs_mon:
+    external: true

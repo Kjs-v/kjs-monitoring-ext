@@ -369,6 +369,8 @@ Interactive docs (dev/staging): `http://<server>/api/docs`.
 | GET | `/api/crm/unlock-requests?status=pending&manager_id=` | Pending approvals |
 | POST | `/api/crm/unlock-requests/{id}/decision` | `{decision: approved\|rejected, comment}` |
 | POST | `/api/crm/attendance/sync-now` | Poll the CRM immediately |
+| POST | `/api/crm/attendance/push` | `{changes:[…]}` (same shape as §7.3): the CRM sends events the moment it saves them. Applied once per id, so a push and a poll of the same event never double up. Unknown employee → employee sync first. Max 500 items |
+| POST | `/api/crm/employees/push` | `{employees:[…]}`: just the people the CRM changed (approved, disabled, new manager). Only `exited` revokes laptops |
 | GET | `/api/crm/sso?token=<jwt>` | Browser SSO into the dashboard: HS256 JWT `{sub: crm_employee_id, iat, exp}` signed with `CRM_SSO_SECRET`; `exp − iat` ≤ 5 min (required) |
 
 ### 7.3 What the CRM must provide (Option A — API, header `X-Api-Key`)
@@ -502,7 +504,7 @@ monitering/
 | # | Decision | Reason |
 |---|---|---|
 | D1 | CRM is source of truth for attendance; monitoring never edits attendance | One truth; no disputes |
-| D2 | Poll CRM every 30 s | CRM cannot send webhooks |
+| D2 | CRM **pushes** every change the moment it is saved (`/api/crm/attendance/push`, `/employees/push`); the 30 s poll is the safety net | Our CRM (kjs_m) can push; no polling wait (28 Nov 2026) |
 | D3 | Fresh per-employee poll before every lock decision | Removes the polling lag from lock decisions |
 | D4 | Retroactive deletion of data captured after the real break/punch-out time | Nothing is kept from break time |
 | D5 | Lock decided on resume/boot, not while closed | A sleeping laptop cannot run code |

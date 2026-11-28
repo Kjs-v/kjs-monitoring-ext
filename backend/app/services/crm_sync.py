@@ -24,11 +24,14 @@ from app.models import (
 )
 from app.services.alerts import raise_alert, resolve_alerts
 from app.services.attendance import refresh_device_states, working_intervals
-from app.services.crm_client import AttendanceChange, CrmClient, CrmError
+from app.services.crm_client import AttendanceChange, CrmClient, CrmEmployee, CrmError
 
 log = logging.getLogger(__name__)
 
 ALERT_AFTER_FAILURES = 3
+# Only this status revokes a person's laptops (for good). A CRM "disabled" account (a suspension) can be
+# switched back on, so it must never revoke: a disabled person can't punch in, so nothing is tracked anyway.
+REVOKING_STATUS = "exited"
 
 
 async def _open_session(db: AsyncSession, employee_id: int, at: datetime) -> WorkSession | None:
@@ -50,18 +53,20 @@ async def apply_changes(db: AsyncSession, changes: Iterable[AttendanceChange]) -
     """Apply CRM changes idempotently. Returns {employee_id: earliest change time}."""
     affected: dict[int, datetime] = {}
     for ch in sorted(changes, key=lambda c: c.at):
-        # Atomic "store once": the scheduled poll and an on-demand poll (lock check, sync-now) may see the same
-        # event at the same time; only the one whose insert succeeds applies it.
+        # Unknown person (approved in the CRM after our last employee sync): NOT stored, so the event is not
+        # "used up". The caller syncs employees first (unknown_employees); /events can still apply it later.
+        emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == ch.employee_id))
+        if emp is None:
+            log.warning("CRM event %s for unknown employee %s (not stored)", ch.id, ch.employee_id)
+            continue
+        # Atomic "store once": the push, the scheduled poll and an on-demand poll (lock check, sync-now) may
+        # see the same event at the same time; only the one whose insert succeeds applies it.
         stored = await db.execute(
             upsert_insert(db)(CrmEvent)
             .values(crm_event_id=ch.id, crm_employee_id=ch.employee_id, event=ch.event, at=ch.at, break_type=ch.break_type)
             .on_conflict_do_nothing(index_elements=["crm_event_id"])
         )
         if stored.rowcount != 1:
-            continue
-        emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == ch.employee_id))
-        if emp is None:
-            log.warning("CRM event %s for unknown employee %s (stored, not applied)", ch.id, ch.employee_id)
             continue
         session = await _open_session(db, emp.id, ch.at)
         if ch.event == "punch_in":
@@ -154,6 +159,24 @@ async def _sync_state(db: AsyncSession, key: str) -> CrmSyncState:
     return st
 
 
+async def unknown_employees(db: AsyncSession, changes: Iterable[AttendanceChange]) -> set[str]:
+    ids = {ch.employee_id for ch in changes}
+    if not ids:
+        return set()
+    known = set((await db.scalars(select(Employee.crm_employee_id).where(Employee.crm_employee_id.in_(ids)))).all())
+    return ids - known
+
+
+async def apply_pushed(db: AsyncSession, client: CrmClient, changes: list[AttendanceChange]) -> int:
+    """The CRM sends its events the moment they are saved (POST /api/crm/attendance/push). Same rules as the
+    poll (each id once), so a push and a poll of the same event never apply it twice. Returns events applied."""
+    if await unknown_employees(db, changes):
+        await sync_employees(db, client)  # someone new: learn them first, or their first check-in is lost
+    affected = await apply_changes(db, changes)
+    await _after_apply(db, affected)
+    return len(affected)
+
+
 async def poll_attendance(db: AsyncSession, client: CrmClient) -> bool:
     st = await _sync_state(db, "attendance")
     try:
@@ -166,6 +189,9 @@ async def poll_attendance(db: AsyncSession, client: CrmClient) -> bool:
         await db.commit()
         log.warning("CRM poll failed (%s): %s", st.consecutive_failures, e)
         return False
+    if await unknown_employees(db, batch.changes):
+        await sync_employees(db, client)  # someone new: learn them first, or their first check-in is lost
+        st = await _sync_state(db, "attendance")
     affected = await apply_changes(db, batch.changes)
     st.cursor, st.last_ok_at, st.last_error, st.consecutive_failures = batch.cursor, utcnow(), None, 0
     await resolve_alerts(db, "crm.sync_failed")
@@ -196,6 +222,12 @@ async def sync_employees(db: AsyncSession, client: CrmClient) -> int:
     except CrmError as e:
         log.warning("Employee sync failed: %s", e)
         return 0
+    return await apply_employees(db, people)
+
+
+async def apply_employees(db: AsyncSession, people: list[CrmEmployee]) -> int:
+    """Create or update these people (a full list from the poll, or just the changed ones from a CRM push).
+    People not in the list are left as they are."""
     by_crm: dict[str, Employee] = {e.crm_employee_id: e for e in (await db.scalars(select(Employee))).all()}
     now = utcnow()
     for p in people:
@@ -210,7 +242,7 @@ async def sync_employees(db: AsyncSession, client: CrmClient) -> int:
         emp = by_crm[p.employee_id]
         emp.manager_id = by_crm[p.manager_id].id if p.manager_id in by_crm else None
         emp.backup_approver_id = by_crm[p.backup_approver_id].id if p.backup_approver_id in by_crm else None
-        if p.status != "active":
+        if p.status == REVOKING_STATUS:
             for dev in (await db.scalars(select(Device).where(Device.employee_id == emp.id, Device.revoked_at.is_(None)))).all():
                 dev.revoked_at = now
     st = await _sync_state(db, "employees")
