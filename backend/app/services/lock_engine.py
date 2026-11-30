@@ -32,6 +32,12 @@ log = logging.getLogger(__name__)
 OPEN_STATUSES = (LockStatus.LOCKED, LockStatus.PENDING, LockStatus.REJECTED)
 
 
+async def _hold(db: AsyncSession, lock_event_id: int) -> LockEvent | None:
+    """The lock, held until the commit: a decision, a new request, an escalation and a check-out of the same lock
+    come one after the other, each seeing what the one before saved. Always taken before the request row."""
+    return await db.get(LockEvent, lock_event_id, with_for_update=True, populate_existing=True)
+
+
 class LockError(Exception):
     def __init__(self, message: str, status_code: int = 400):
         super().__init__(message)
@@ -119,7 +125,7 @@ async def evaluate_gap(
 async def request_unlock(
     db: AsyncSession, device: Device, lock_event_id: int, reason_code: str, reason_text: str | None
 ) -> UnlockRequest:
-    le = await db.get(LockEvent, lock_event_id)
+    le = await _hold(db, lock_event_id)
     if le is None or le.device_id != device.id:
         raise LockError("lock event not found", 404)
     if le.status not in OPEN_STATUSES:
@@ -185,10 +191,13 @@ async def decide(
     req = await db.get(UnlockRequest, request_id)
     if req is None:
         raise LockError("unlock request not found", 404)
+    le = await _hold(db, req.lock_event_id)
+    assert le is not None
+    await db.refresh(req)
     if req.decision is not None:
         raise LockError(f"already {req.decision}", 409)
-    le = await db.get(LockEvent, req.lock_event_id)
-    assert le is not None
+    if le.status not in OPEN_STATUSES:  # e.g. checked out: a "reject" must not lock it again
+        raise LockError(f"lock is already {le.status}", 409)
     device = await db.get(Device, le.device_id)
     assert device is not None
     emp = await db.get(Employee, device.employee_id)
@@ -253,6 +262,11 @@ async def escalate_pending(db: AsyncSession) -> int:
         cfg = get_runtime_config().effective(emp.department, emp.crm_employee_id)
         if now - req.requested_at < timedelta(minutes=cfg.lock.escalate_after_min):
             continue
+        le = await _hold(db, req.lock_event_id)
+        await db.refresh(req)
+        if le.status not in OPEN_STATUSES or req.decision is not None:  # settled meanwhile
+            await db.commit()
+            continue
         req.escalated_at = now
         if emp.backup_approver_id:
             req.approver_id = emp.backup_approver_id
@@ -265,5 +279,6 @@ async def escalate_pending(db: AsyncSession) -> int:
             dedupe=False,
         )
         count += 1
+        await db.commit()  # one at a time: never holds two people's locks
     await db.commit()
     return count

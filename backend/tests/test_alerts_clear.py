@@ -122,3 +122,23 @@ async def test_the_crm_hears_a_cleared_alert_at_once(app_client):
         assert [a["type"] for a in cleared] == ["lock.requested"] and cleared[0]["resolved_at"]
     finally:
         crm_push.set_transport(None)
+
+
+async def test_a_request_of_a_lock_that_is_over_is_never_decided_or_escalated(app_client):
+    """Review: left waiting by an older check-out (before requests were closed there), or a race with one."""
+    owner, _, lock_id, rid = await _locked(app_client)
+    async with dbmod.session_factory()() as db:
+        (await db.get(LockEvent, lock_id)).status = "released"
+        await db.commit()
+    for decision in ("rejected", "approved"):
+        assert (await _decide(app_client, owner, rid, decision)).status_code == 409
+    assert await _escalate() == 0
+    async with dbmod.session_factory()() as db:
+        assert (await db.get(LockEvent, lock_id)).status == "released"
+
+
+async def test_closing_a_request_at_check_out_is_in_the_audit_log(app_client):
+    owner, _, lock_id, rid = await _locked(app_client)
+    await crm_event(app_client, "EMP-1", "punch_out")
+    rows = (await app_client.get("/api/admin/audit-log", headers=owner)).json()
+    assert "unlock_released" in json.dumps(rows)
