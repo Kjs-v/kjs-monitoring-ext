@@ -97,7 +97,7 @@ export interface UnlockRequest {
   reason_text: string | null;
   requested_at: string;
   escalated: boolean;
-  decision: "approved" | "rejected" | null;
+  decision: "approved" | "rejected" | "released" | null;
   decided_at: string | null;
   comment: string | null;
 }

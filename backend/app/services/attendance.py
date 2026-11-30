@@ -12,7 +12,8 @@ from sqlalchemy.orm import selectinload
 
 from app.core.db import utcnow
 from app.core.runtime_config import get_runtime_config
-from app.models import Device, DeviceState, Employee, LockEvent, LockStatus, WorkSession
+from app.models import Device, DeviceState, Employee, LockEvent, LockStatus, UnlockRequest, WorkSession
+from app.services.alerts import resolve_lock_alerts
 from app.services.realtime import hub
 
 
@@ -142,6 +143,14 @@ async def refresh_device_states(db: AsyncSession, employee_ids: Iterable[int]) -
                     for le in open_locks:
                         le.status = LockStatus.RELEASED
                         le.unlocked_at = now
+                        # Nobody has to decide it any more: off the waiting list, no escalation, and a late
+                        # "reject" can't lock the laptop again
+                        waiting = select(UnlockRequest).where(
+                            UnlockRequest.lock_event_id == le.id, UnlockRequest.decision.is_(None)
+                        )
+                        for req in (await db.scalars(waiting)).all():
+                            req.decision, req.decided_at = "released", now
+                        await resolve_lock_alerts(db, le)
                     dev.state = DeviceState.OFF_DUTY
                     changed.append(dev)
                 continue  # a break never unlocks a laptop

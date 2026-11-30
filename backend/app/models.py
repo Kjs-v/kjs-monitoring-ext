@@ -201,7 +201,7 @@ class UnlockRequest(Base):
     decided_by_admin_id: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id"))
     decided_by_employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"))
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
-    decision: Mapped[str | None] = mapped_column(String(20))  # approved | rejected
+    decision: Mapped[str | None] = mapped_column(String(20))  # approved | rejected | released (checked out first)
     comment: Mapped[str | None] = mapped_column(String(1000))
 
     lock_event: Mapped[LockEvent] = relationship(back_populates="requests")

@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import utcnow
-from app.models import Alert, AuditLog
+from app.models import Alert, AuditLog, LockEvent, UnlockRequest
 
 
 async def raise_alert(
@@ -41,6 +41,19 @@ async def resolve_alerts(db: AsyncSession, type_: str, *, device_id: int | None 
         q = q.where(Alert.employee_id == employee_id)
     for a in (await db.scalars(q)).all():
         a.resolved_at = utcnow()
+
+
+LOCK_ALERTS = ("lock.requested", "lock.escalated", "lock.rejected")
+
+
+async def resolve_lock_alerts(db: AsyncSession, le: LockEvent, types: tuple[str, ...] = LOCK_ALERTS) -> None:
+    """Clear this lock's alerts (a laptop can have another lock open: that one's alerts stay)."""
+    requests = set((await db.scalars(select(UnlockRequest.id).where(UnlockRequest.lock_event_id == le.id))).all())
+    q = select(Alert).where(Alert.type.in_(types), Alert.resolved_at.is_(None), Alert.device_id == le.device_id)
+    for a in (await db.scalars(q)).all():
+        data = a.data or {}
+        if data.get("lock_event_id") == le.id or data.get("unlock_request_id") in requests:
+            a.resolved_at = utcnow()
 
 
 def audit(

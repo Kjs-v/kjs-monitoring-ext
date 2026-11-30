@@ -21,7 +21,7 @@ from app.models import (
     Role,
     UnlockRequest,
 )
-from app.services.alerts import audit, raise_alert, resolve_alerts
+from app.services.alerts import audit, raise_alert, resolve_lock_alerts
 from app.services.attendance import attendance_state, minutes_in, refresh_device_states, working_intervals
 from app.services.crm_client import CrmClient
 from app.services.crm_sync import refresh_employee
@@ -138,6 +138,7 @@ async def request_unlock(
         db.add(req)
     le.status = LockStatus.PENDING
     await db.flush()
+    await resolve_lock_alerts(db, le, ("lock.rejected",))  # asked again: the earlier "no" is settled
     await raise_alert(
         db,
         "lock.requested",
@@ -202,7 +203,7 @@ async def decide(
     req.decided_by_employee_id = crm_actor.id if crm_actor else None
     actor = f"admin:{admin.id}" if admin else f"crm:{crm_actor.crm_employee_id if crm_actor else '?'}"
     audit(db, actor, "unlock_" + req.decision, f"lock_event:{le.id}", ip=ip, data={"request_id": req.id, "comment": comment})
-    await resolve_alerts(db, "lock.requested", device_id=device.id)
+    await resolve_lock_alerts(db, le)
 
     if approve:
         le.status, le.unlocked_at = LockStatus.APPROVED, now
