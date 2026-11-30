@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -61,8 +61,8 @@ async def live_status(db: AsyncSession, employee_ids: set[int] | None) -> list[d
 
 async def alerts_since(db: AsyncSession, since: datetime | None, employee_ids: set[int] | None, open_only: bool) -> list[dict]:
     q = select(Alert).order_by(Alert.created_at.desc()).limit(500)
-    if since:
-        q = q.where(Alert.created_at >= since)
+    if since:  # also the ones cleared since: the CRM then clears their bells even if a push was lost
+        q = q.where(or_(Alert.created_at >= since, Alert.resolved_at >= since))
     if open_only:
         q = q.where(Alert.resolved_at.is_(None))
     if employee_ids is not None:

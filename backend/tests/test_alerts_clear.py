@@ -12,7 +12,7 @@ from app.core.db import utcnow
 from app.models import Alert, LockEvent, UnlockRequest
 from app.services import crm_push
 from app.services.lock_engine import escalate_pending
-from tests.conftest import ago, crm_event, enroll, make_admin, seed_people
+from tests.conftest import CRM_HEADERS, ago, crm_event, enroll, make_admin, seed_people
 
 
 async def _locked(client, reason="meeting"):
@@ -142,3 +142,16 @@ async def test_closing_a_request_at_check_out_is_in_the_audit_log(app_client):
     await crm_event(app_client, "EMP-1", "punch_out")
     rows = (await app_client.get("/api/admin/audit-log", headers=owner)).json()
     assert "unlock_released" in json.dumps(rows)
+
+
+async def test_the_crm_catch_up_also_lists_alerts_cleared_since(app_client):
+    owner, _, _, rid = await _locked(app_client)
+    async with dbmod.session_factory()() as db:
+        a = await db.scalar(select(Alert).where(Alert.type == "lock.requested"))
+        a.created_at = ago(60)
+        await db.commit()
+    since = {"since": ago(5).isoformat()}
+    assert (await app_client.get("/api/crm/alerts", headers=CRM_HEADERS, params=since)).json()["alerts"] == []
+    await _decide(app_client, owner, rid, "approved")
+    rows = (await app_client.get("/api/crm/alerts", headers=CRM_HEADERS, params=since)).json()["alerts"]
+    assert [r["type"] for r in rows] == ["lock.requested"] and rows[0]["resolved_at"]
