@@ -1,0 +1,26 @@
+# For the VPS's own nginx (the one that already serves the CRM). Copy to
+# /etc/nginx/conf.d/monitor.kjsindia.com.conf, then see deploy/README.md. It starts as plain HTTP on purpose:
+# naming a certificate that doesn't exist yet would make `nginx -t` fail for the CRM too. certbot adds HTTPS here.
+
+# own name: the CRM's host config may already define $connection_upgrade
+map $http_upgrade $mon_connection_upgrade { default upgrade; '' close; }
+
+server {
+    listen 80;
+    server_name monitor.kjsindia.com;
+
+    client_max_body_size 6m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8081;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        # $remote_addr overwrites whatever the visitor sent: never $proxy_add_x_forwarded_for here
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # laptops keep a WebSocket open (/ws/agent)
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $mon_connection_upgrade;
+        proxy_read_timeout 1h;
+    }
+}

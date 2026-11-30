@@ -188,7 +188,7 @@ backend/
 
 | Service | Image | Notes |
 |---|---|---|
-| `nginx` | nginx:1.27-alpine | TLS (Let's Encrypt), serves dashboard build + extension update files, proxies `/api` and `/ws`, rate limits |
+| `nginx` | nginx:1.27-alpine | Plain HTTP on 127.0.0.1:8081 behind the host nginx (TLS there), serves dashboard build + extension update files, proxies `/api` and `/ws`, rate limits |
 | `api` | `backend/Dockerfile` | runs `alembic upgrade head`, then Uvicorn with 4 workers |
 | `scheduler` | same image | `python -m app.scheduler` (exactly one instance) |
 | `postgres` | postgres:16-alpine | volume `/data/postgres` |

@@ -197,6 +197,10 @@ async def poll_attendance(db: AsyncSession, client: CrmClient) -> bool:
     st.cursor, st.last_ok_at, st.last_error, st.consecutive_failures = batch.cursor, utcnow(), None, 0
     await resolve_alerts(db, "crm.sync_failed")
     await _after_apply(db, affected)
+    # Every poll also checks every laptop: a state that went wrong (a worker stopped between saving an event and
+    # telling the laptop) is put right within one poll instead of at the person's next punch.
+    with_laptop = await db.scalars(select(Device.employee_id).where(Device.revoked_at.is_(None)).distinct())
+    await refresh_device_states(db, set(with_laptop.all()) - {None})
     return True
 
 
