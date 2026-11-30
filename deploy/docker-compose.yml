@@ -74,11 +74,9 @@ services:
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped
-    ports: ["80:80", "443:443"]
+    ports: ["127.0.0.1:8081:80"]   # the host nginx (shared with the CRM) owns 80/443: nginx/host-monitor.conf.example
     volumes:
       - ./nginx/monitoring.conf:/etc/nginx/conf.d/default.conf:ro
-      - /etc/letsencrypt:/etc/letsencrypt:ro
-      - /var/www/certbot:/var/www/certbot:ro
       - ./www:/usr/share/nginx/html:ro        # dashboard build + extension update files
     depends_on: [api]
 

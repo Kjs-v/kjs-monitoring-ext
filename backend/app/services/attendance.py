@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -109,6 +109,12 @@ async def state_message(device: Device) -> dict:
     return {"type": "state.changed", "state": device.state, "at": utcnow().isoformat()}
 
 
+# The CRM keeps each person's events in order by moving a quick second punch 1-2 s later than it really was, so
+# an event may be a moment in the future when it arrives. States look this far ahead, or they would be worked
+# out from before that event (checked out, but still tracked).
+LOOK_AHEAD = timedelta(seconds=5)
+
+
 async def refresh_device_states(db: AsyncSession, employee_ids: Iterable[int]) -> list[Device]:
     """Recompute device state from attendance, apply lock rules, push changes. Commits."""
     ids = set(employee_ids)
@@ -119,7 +125,7 @@ async def refresh_device_states(db: AsyncSession, employee_ids: Iterable[int]) -
     changed: list[Device] = []
     for emp in employees:
         cfg = get_runtime_config().effective(emp.department, emp.crm_employee_id)
-        desired = await attendance_state(db, emp, now)
+        desired = await attendance_state(db, emp, now + LOOK_AHEAD)
         for dev in emp.devices:
             if dev.revoked_at is not None:
                 continue
