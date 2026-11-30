@@ -2,6 +2,7 @@
 
 What is pushed, after the transaction that saved it commits:
 - a new alert (lock.requested, lock.escalated, agent.tampered, ...): the CRM rings the right people's bell;
+- an alert that was cleared (`resolved_at` set): open CRM pages drop it, no bell;
 - a laptop's state changing (WORKING, BREAK, LOCKED, OFF_DUTY): CRM pages showing live status reload;
 - an unlock request created or decided: the CRM's approvals list reloads.
 
@@ -61,7 +62,7 @@ def _note(session: Session, kind: str, obj_id: int) -> None:
 @event.listens_for(Session, "after_flush")
 def _collect(session: Session, _ctx) -> None:
     for obj in list(session.new) + list(session.dirty):
-        if isinstance(obj, Alert) and obj in session.new:
+        if isinstance(obj, Alert) and (obj in session.new or inspect(obj).attrs.resolved_at.history.has_changes()):
             _note(session, "alerts", obj.id)
         elif isinstance(obj, Device) and (obj in session.new or inspect(obj).attrs.state.history.has_changes()):
             _note(session, "devices", obj.id)
@@ -101,6 +102,7 @@ async def build(db, pending: dict) -> dict:
     for a in (await db.scalars(select(Alert).where(Alert.id.in_(pending["alerts"] or {-1})))).all():
         emp = await db.get(Employee, a.employee_id) if a.employee_id else None
         body["alerts"].append({"id": a.id, "type": a.type, "created_at": a.created_at.isoformat(),
+                               "resolved_at": a.resolved_at.isoformat() if a.resolved_at else None,
                                "employee_id": emp.crm_employee_id if emp else None,
                                "name": emp.name if emp else None, "data": a.data or {}})
     for d in (await db.scalars(select(Device).where(Device.id.in_(pending["devices"] or {-1})))).all():
