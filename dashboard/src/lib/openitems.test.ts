@@ -29,7 +29,7 @@ describe("groupItems", () => {
   it("used comes only from the timeline, without idle time, and never mixes sites with programs", () => {
     const items = [tab("a.com", 0, 60), { ...tab(null, 0, 60), kind: "window" as const, app_name: "Excel.exe" }];
     const events = [used("web", "a.com", 0, 5), used("web", "A.com", 10, 12), used("app", "excel.exe", 0, 7), used("app", "excel.exe", 20, 40, true), used("app", "a.com", 0, 50)];
-    const g = Object.fromEntries(groupItems(items, events).map((x) => [x.name, min(x.usedMs)]));
+    const g = Object.fromEntries(groupItems(items, events).map((x) => [x.name, min(x.usedMs!)]));
     expect(g).toEqual({ "a.com": 7, "Excel.exe": 7 });
   });
 
@@ -42,5 +42,9 @@ describe("groupItems", () => {
   it("nothing, and missing names", () => {
     expect(groupItems([], [used("app", "x", 0, 1)])).toEqual([]);
     expect(groupItems([tab(null, 0, 1)], []).map((x) => x.name)).toEqual(["unknown"]);
+  });
+
+  it("for a local file or a page of the browser used is not known, never 0", () => {
+    for (const d of ["(local file)", "(browser page)"]) expect(groupItems([tab(d, 0, 180)], [])[0].usedMs).toBeNull();
   });
 });
