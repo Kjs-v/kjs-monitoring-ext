@@ -11,7 +11,7 @@ from app.api.agent import agent_state
 from app.api.deps import device_from_token
 from app.core.db import session_factory, utcnow
 from app.core.runtime_config import RuntimeConfig
-from app.models import Device, Employee
+from app.models import Device, DeviceState, Employee
 from app.services.realtime import hub
 
 log = logging.getLogger(__name__)
@@ -62,6 +62,8 @@ async def agent_ws(ws: WebSocket):
                 async with session_factory()() as db:
                     revoked = await db.scalar(select(Device.revoked_at).where(Device.id == device_id))
                 if revoked is not None:
+                    # Never left on a lock screen that nobody can open any more
+                    await conn.send_json({"type": "state.changed", "state": DeviceState.OFF_DUTY, "at": utcnow().isoformat()})
                     await ws.close(code=4401)
                     break
             if msg.get("type") == "ping":

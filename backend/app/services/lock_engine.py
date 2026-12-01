@@ -104,6 +104,8 @@ async def evaluate_gap(
         return LockDecision("none", None, gap, "gap_outside_working_time")
 
     await db.refresh(device)
+    if device.revoked_at is not None:  # removed while we waited for the CRM: it could never ask to unlock
+        return LockDecision("none", None, gap, "revoked")
     current = await attendance_state(db, emp, now)
     if current != DeviceState.WORKING:
         # Not working right now (break / punched out): log the gap, don't lock.

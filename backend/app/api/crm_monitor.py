@@ -4,6 +4,7 @@ Reading needs the CRM's key (`X-Api-Key`); the CRM checks who may see whom. Scre
 something also need `X-Actor`: a person linked to an active owner / HR / IT account here, and are written to the audit log.
 """
 
+import logging
 import uuid
 from datetime import date, datetime, timedelta
 
@@ -25,6 +26,7 @@ from app.models import (
     Alert,
     DailySummary,
     Device,
+    DeviceState,
     Employee,
     EnrollToken,
     LockEvent,
@@ -32,11 +34,14 @@ from app.models import (
     UnlockRequest,
 )
 from app.services.alerts import audit
-from app.services.attendance import release_locks
-from app.services.reports import day_bounds
+from app.services.attendance import release_locks, state_message
+from app.services.realtime import hub
+from app.services.reports import build_daily_summary, day_bounds
 from app.services.screenshots import read_screenshot
 
 router = APIRouter(prefix="/api/crm", tags=["crm"], dependencies=[Depends(require_crm)])
+
+log = logging.getLogger(__name__)
 
 MAX_SPANS = 5000  # one person's day; a security limit
 SUMS = (
@@ -105,17 +110,18 @@ async def person_day(employee_id: str, date_: date = Query(alias="date"), db: As
     ).all()
     live = await common.live_status(db, {emp.id})
     tz_today = utcnow().astimezone(get_runtime_config().config.tz).date()
-    exists = bool(live and live[0]["devices"]) or bool(spans)
     row = await db.get(DailySummary, (emp.id, date_.isoformat()))
-    day = None
-    if row is not None or (exists and date_ >= tz_today - timedelta(days=1)):
-        day = await common.daily_report(db, emp, date_, rebuild=date_ >= tz_today - timedelta(days=1))
+    person = live[0] if live else {"devices": [], "status": None}
+    if not person["devices"] and spans:  # their laptop was removed, or they left: what it recorded still counts
+        person = {"devices": spans, "status": None}
+    if common.day_is_stale(row, person, date_, tz_today, utcnow()):
+        row = await build_daily_summary(db, emp, date_)
     retention = get_runtime_config().config.retention
     return {
         "employee_id": emp.crm_employee_id,
         "date": date_.isoformat(),
         "live": live[0] if live else None,
-        "day": day,
+        "day": common.summary_dict(row, emp) if row else None,
         "kept": {"activity_days": retention.activity_days, "screenshots_days": retention.screenshots_days},
         "cut": len(spans) == MAX_SPANS,
         "spans": [
@@ -143,7 +149,7 @@ async def person_day(employee_id: str, date_: date = Query(alias="date"), db: As
                 "comment": r.comment if r else None,
                 "decided_at": r.decided_at if r else None,
             }
-            for le, r in locks
+            for le, r in {le.id: (le, r) for le, r in locks}.values()  # asked again after a "no": the last request counts
         ],
         "alerts": [
             {"id": a.id, "type": a.type, "created_at": a.created_at, "resolved_at": a.resolved_at} for a in alerts
@@ -229,7 +235,7 @@ async def devices(db: AsyncSession = DB):
                 "name": e.name,
                 "hostname": d.hostname,
                 "state": d.state,
-                "online": d.last_seen_at is not None and now - d.last_seen_at < offline,
+                "online": d.revoked_at is None and d.last_seen_at is not None and now - d.last_seen_at < offline,
                 "agent_version": d.agent_version,
                 "last_seen_at": d.last_seen_at,
                 "last_screenshot_at": d.last_screenshot_at,
@@ -245,14 +251,19 @@ async def revoke(device_id: int, request: Request, admin: AdminUser = Full, db: 
     d = await db.get(Device, device_id)
     if d is None:
         raise HTTPException(404, "laptop not found")
-    if d.revoked_at is None:
+    if d.revoked_at is None or d.state != DeviceState.OFF_DUTY:  # also one removed elsewhere that is still locked
         now = utcnow()
         await release_locks(db, d, now)  # nobody has to decide about a laptop that is gone (locks first: decide()'s order)
-        d.revoked_at = now
+        d.state = DeviceState.OFF_DUTY  # or its saved "locked" keeps the lock screen up, with nobody able to open it
+        d.revoked_at = d.revoked_at or now
         for a in (await db.scalars(select(Alert).where(Alert.device_id == d.id, Alert.resolved_at.is_(None)))).all():
             a.resolved_at = now
         audit(db, f"admin:{admin.id}", "revoke_device", f"device:{d.id}", ip=client_ip(request), data={"via": "crm"})
         await db.commit()
+    try:  # lost (Redis down)? The laptop's own connection tells it within 2 minutes (api/ws.py)
+        await hub.send(d.id, await state_message(d))
+    except Exception:
+        log.exception("state message not sent to removed device %s", d.id)
     return {"ok": True}
 
 
@@ -287,7 +298,7 @@ async def resolve(alert_id: int, body: ResolveIn, request: Request, admin: Admin
     a = await db.get(Alert, alert_id, with_for_update=True)
     if a is None:
         raise HTTPException(404, "alert not found")
-    if a.type == "lock.requested":
+    if a.type in ("lock.requested", "lock.escalated"):
         raise HTTPException(409, "decide the unlock request instead")
     if a.resolved_at is None:
         a.resolved_at = utcnow()
