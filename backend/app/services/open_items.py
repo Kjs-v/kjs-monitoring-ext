@@ -125,6 +125,7 @@ async def day_items(
         where.append(OpenItem.kind == kind)
     if not system:
         where.append(OpenItem.system.is_(False))
+    q = (q or "").replace("\x00", "")  # Postgres has no NUL
     if q:
         columns = (OpenItem.app_name, OpenItem.title, OpenItem.domain, OpenItem.url)
         where.append(or_(*(c.icontains(q, autoescape=True) for c in columns)))

@@ -45,7 +45,7 @@ async def _rows(db):
 
 
 async def _day(client, headers, **params):
-    day = ago(1).astimezone(get_runtime_config().config.tz).date().isoformat()
+    day = ago(11).astimezone(get_runtime_config().config.tz).date().isoformat()
     return await client.get("/api/admin/open-items", headers=headers, params={"employee_id": "EMP-1", "date": day, **params})
 
 
@@ -217,7 +217,7 @@ async def test_sound_is_never_longer_than_the_item(app_client, monkeypatch, db):
 async def test_open_tabs_are_never_counted_as_work(app_client, monkeypatch, db):
     owner, dev, _ = await _setup(app_client, monkeypatch)
     await _send(app_client, dev, *[_tab(item=str(i)) for i in range(20)])
-    day = ago(1).astimezone(get_runtime_config().config.tz).date().isoformat()
+    day = ago(11).astimezone(get_runtime_config().config.tz).date().isoformat()
     r = await app_client.get("/api/admin/reports/daily", headers=owner, params={"employee_id": "EMP-1", "date": day})
     assert r.status_code == 200, r.text
     assert (r.json()["active_min"], r.json()["top_sites"]) == (0, [])
@@ -242,7 +242,7 @@ async def test_crm_needs_the_key_and_a_linked_full_account(app_client, monkeypat
     _, dev, _ = await _setup(app_client, monkeypatch)
     await _send(app_client, dev, _tab())
     await make_admin(app_client, role="hr", email="hr@test.local", crm_employee_id="HR-1")
-    params = {"employee_id": "EMP-1", "date": ago(1).astimezone(get_runtime_config().config.tz).date().isoformat()}
+    params = {"employee_id": "EMP-1", "date": ago(11).astimezone(get_runtime_config().config.tz).date().isoformat()}
     for headers, want in (
         ({}, 401), (CRM_HEADERS, 403), ({**CRM_HEADERS, "X-Actor": "MGR-1"}, 403), ({**CRM_HEADERS, "X-Actor": "HR-1"}, 200),
     ):  # fmt: skip
@@ -474,3 +474,13 @@ async def test_devices_are_locked_in_one_order(app_client, monkeypatch, db):
     monkeypatch.setattr(crm_sync, "purge_outside_working", spy)
     await crm_sync._after_apply(db, {3: ago(5), 1: ago(5), 2: ago(5)})
     assert seen == [1, 2, 3]
+
+
+@pytest.mark.parametrize("q", ["you%00tube", "%00youtube", "youtube%00%00"])
+async def test_a_search_with_a_nul_finds_what_is_left(app_client, monkeypatch, q):
+    """Postgres answers a NUL with an error (a 500); it can never be in a saved title."""
+    owner, dev, _ = await _setup(app_client, monkeypatch)
+    await _send(app_client, dev, _tab())
+    day = ago(11).astimezone(get_runtime_config().config.tz).date().isoformat()
+    r = await app_client.get(f"/api/admin/open-items?employee_id=EMP-1&date={day}&q={q}", headers=owner)
+    assert r.status_code == 200 and [i["domain"] for i in r.json()["items"]] == ["youtube.com"]

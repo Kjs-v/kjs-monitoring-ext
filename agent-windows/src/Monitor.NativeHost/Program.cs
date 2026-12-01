@@ -95,7 +95,7 @@ internal static class Program
             catch (JsonException) { continue; }
             if (msg?.Type == "open" && msg.Items is { Count: > 0 })
             {
-                var items = msg.Items.Where(i => !string.IsNullOrEmpty(i.Item) && !string.IsNullOrWhiteSpace(i.Domain) && i.EndedAt > i.StartedAt)
+                var items = msg.Items.Where(i => i is not null && !string.IsNullOrEmpty(i.Item) && !string.IsNullOrWhiteSpace(i.Domain) && i.EndedAt > i.StartedAt)
                     .Take(1000)
                     .Select(i => new OpenItemDto
                     {
@@ -111,7 +111,7 @@ internal static class Program
             if (msg?.Type != "events" || msg.Events is not { Count: > 0 } || !tracking) continue;
 
             var events = msg.Events
-                .Where(e => !string.IsNullOrWhiteSpace(e.Domain) && e.EndedAt > e.StartedAt)
+                .Where(e => e is not null && !string.IsNullOrWhiteSpace(e.Domain) && e.EndedAt > e.StartedAt)
                 .Take(1000)
                 .Select(e => new ActivityEvent
                 {
