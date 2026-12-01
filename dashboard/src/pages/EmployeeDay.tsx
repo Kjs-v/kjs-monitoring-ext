@@ -1,6 +1,7 @@
 import { useParams, useSearchParams } from "react-router";
 import { api, type TimelineEvent } from "../api";
 import { can, useSession } from "../auth";
+import { OpenItems } from "../components/OpenItems";
 import { Screenshots } from "../components/Screenshots";
 import { TimelineBar } from "../components/TimelineBar";
 import { Empty, ErrorBox, Kpi, Loading, PageHeader, Section } from "../components/ui";
@@ -107,6 +108,8 @@ export function EmployeeDay() {
               )}
             </Section>
           )}
+
+          {can.openItems(role) && <OpenItems key={`${id} ${date}`} employeeId={id} date={date} events={timeline.data?.events ?? []} />}
 
           <Section title="Activity">
             {timeline.data ? <ActivityTable events={timeline.data.events} /> : <Loading />}

@@ -33,6 +33,17 @@ export interface TimelineEvent {
   is_idle: boolean;
   category: Category | null;
 }
+export interface OpenItem {
+  kind: "window" | "tab" | "program";
+  app_name: string | null;
+  title: string | null;
+  domain: string | null;
+  url: string | null;
+  system: boolean;
+  sound_sec: number;
+  started_at: string;
+  ended_at: string;
+}
 export interface TimelineLock {
   id: number;
   closed_at: string;
@@ -201,6 +212,11 @@ export const api = {
   liveStatus: () => request<{ employees: LiveEmployee[] }>("GET", "/live-status"),
   employees: () => request<{ employees: EmployeeRow[] }>("GET", "/employees"),
   timeline: (employeeId: string, date: string) => request<Timeline>("GET", `/timeline${q({ employee_id: employeeId, date })}`),
+  openItems: (employeeId: string, date: string, kind: OpenItem["kind"] | "", search: string, system: boolean) =>
+    request<{ items: OpenItem[]; cut: boolean }>(
+      "GET",
+      `/open-items${q({ employee_id: employeeId, date, kind: kind || undefined, q: search || undefined, system })}`,
+    ),
   screenshots: (employeeId: string, date: string) =>
     request<{ screenshots: Shot[] }>("GET", `/screenshots${q({ employee_id: employeeId, date })}`),
   daily: (employeeId: string, date: string) => request<DailyReport>("GET", `/reports/daily${q({ employee_id: employeeId, date })}`),

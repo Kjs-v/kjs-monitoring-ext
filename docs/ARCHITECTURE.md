@@ -328,10 +328,11 @@ Source of truth: `backend/app/models.py`; production schema via `alembic upgrade
 | `crm_sync_state` | Poll cursors, last success, failure count |
 | `activity_events` | App and web spans (clipped to working time), category |
 | `screenshots` | Metadata; files encrypted on disk |
+| `open_items` | Everything that was open (`tracking.open_items_enabled`): windows, tabs, programs (`tracking.background_programs`). Never counted as work. Seen by owner / HR / IT, every look is in the audit log. Kept `retention.open_items_days` |
 | `lock_events` | Gap window, working minutes, status (`locked`/`pending`/`approved`/`rejected`/`released`/`recorded`) |
 | `unlock_requests` | Reason, approver, escalation, decision, who decided |
 | `daily_summaries` | Per employee per day (config timezone) |
-| `alerts` | `lock.requested`, `lock.rejected`, `lock.escalated`, `agent.offline`, `agent.tampered`, `crm.sync_failed` |
+| `alerts` | `lock.requested`, `lock.rejected`, `lock.escalated`, `agent.offline`, `agent.tampered`, `crm.sync_failed`, `extension.silent` (browser used, no tab reported), `browser.other` (a browser from `tracking.other_browsers` is open) |
 | `admin_users` | Dashboard users and roles (`owner`, `hr`, `it`, `manager`) |
 | `audit_log` | Logins, screenshot views, decisions, config changes, revocations |
 
@@ -352,6 +353,7 @@ Interactive docs (dev/staging): `http://<server>/api/docs`.
 | POST | `/api/agent/heartbeat` | `{agent_version, tray_alive, queue_len}` → `{server_time, state, config_version}` |
 | POST | `/api/agent/events` | `{events: [{source: app\|web, started_at, ended_at, app_name, window_title, domain, is_idle}]}` |
 | POST | `/api/agent/screenshots` | multipart: `taken_at`, `monitor_count`, `file` |
+| POST | `/api/agent/open-items` | `{items: [{kind: window\|tab\|program, item, app_name, title, domain, url, system, sound_sec, started_at, ended_at}]}`, max 2000. One row per item and working period; sent again while open, only its end moves forward |
 | POST | `/api/agent/lock-events` | `{closed_at, reopened_at}` → `{action, lock_event_id, working_gap_min, reason, message?, reasons?}` |
 | POST | `/api/agent/unlock-requests` | `{lock_event_id, reason_code, reason_text}` |
 | WS | `/ws/agent` | header `Authorization: Device <token>` or `?token=` |

@@ -2,9 +2,11 @@
  * Service worker. Talks only to the local Monitor agent through native messaging
  * (host "com.company.monitor"); it has no server URL or credentials.
  *
- * agent -> extension: {type:"status", tracking:boolean, connected:boolean, links?:boolean}
+ * agent -> extension: {type:"status", tracking:boolean, connected:boolean, links?:boolean, open?:boolean, open_sec?:number}
  * extension -> agent: {type:"events", events:[{domain,title,url?,started_at,ended_at}]}
+ *                     {type:"open", items:[{item,app,domain,title,url?,sound_sec,started_at,ended_at}]}
  */
+import { MAX_PER_MESSAGE, OpenTabs } from "./opentabs.js";
 import { type ActiveTab, Tracker } from "./tracker.js";
 
 const HOST = "com.company.monitor";
@@ -12,6 +14,10 @@ const FLUSH_ALARM = "flush";
 const IDLE_SECONDS = 300;
 
 const tracker = new Tracker();
+const openTabs = new OpenTabs(navigator.userAgent.includes("Edg/") ? "msedge.exe" : "chrome.exe");
+let openSec = 60;
+let lastOpenSend = 0;
+let scanTimer: ReturnType<typeof setTimeout> | undefined;
 let port: chrome.runtime.Port | null = null;
 let agentConnected = false;
 let browserFocused = true;
@@ -26,10 +32,13 @@ function connect(): void {
     return;
   }
   port.onMessage.addListener((msg: unknown) => {
-    const m = msg as { type?: string; tracking?: boolean; connected?: boolean; links?: boolean };
+    const m = msg as { type?: string; tracking?: boolean; connected?: boolean; links?: boolean; open?: boolean; open_sec?: number };
     if (m?.type !== "status") return;
     agentConnected = m.connected !== false;
     tracker.setLinks(m.links === true);
+    openTabs.setLinks(m.links === true);
+    if (typeof m.open_sec === "number" && m.open_sec > 0) openSec = m.open_sec;
+    setOpen(m.open === true);
     void refresh(m.tracking === true);
   });
   port.onDisconnect.addListener(() => {
@@ -38,7 +47,45 @@ function connect(): void {
     port = null;
     agentConnected = false;
     tracker.setTracking(false, Date.now(), null);
+    openTabs.setOn(false); // what was open so far is sent once the agent is back
   });
+}
+
+function setOpen(on: boolean): void {
+  const was = openTabs.recording;
+  openTabs.setOn(on);
+  if (on) void scan();
+  else if (was) sendOpen();
+}
+
+/** All tabs of all windows; incognito ones are never included. */
+async function scan(): Promise<void> {
+  if (!openTabs.recording) return;
+  const tabs = await chrome.tabs.query({});
+  openTabs.update(tabs, Date.now());
+}
+
+/** Several events arrive for one page load: look once, shortly after. */
+function scanSoon(): void {
+  if (!openTabs.recording || scanTimer !== undefined) return;
+  scanTimer = setTimeout(() => {
+    scanTimer = undefined;
+    void scan();
+  }, 250);
+}
+
+function sendOpen(): void {
+  if (!port) return;
+  lastOpenSend = Date.now();
+  const items = openTabs.take();
+  for (let i = 0; i < items.length; i += MAX_PER_MESSAGE) {
+    try {
+      port.postMessage({ type: "open", items: items.slice(i, i + MAX_PER_MESSAGE) });
+    } catch {
+      openTabs.giveBack(items.slice(i));
+      return;
+    }
+  }
 }
 
 async function activeTab(): Promise<ActiveTab | null> {
@@ -92,12 +139,24 @@ chrome.alarms.onAlarm.addListener((a) => {
   if (a.name !== FLUSH_ALARM) return;
   connect();
   flush();
+  void scan().then(() => {
+    const now = Date.now();
+    // the alarm comes every 30 s: half a period early is better than a whole one late
+    if (now < lastOpenSend || now - lastOpenSend >= (openSec - 15) * 1000) sendOpen();
+  });
+});
+
+chrome.tabs.onCreated.addListener(scanSoon);
+chrome.tabs.onRemoved.addListener(scanSoon);
+chrome.tabs.onReplaced.addListener(scanSoon);
+chrome.tabs.onUpdated.addListener((_id, info) => {
+  if (info.url !== undefined || info.title !== undefined || info.audible !== undefined) scanSoon();
 });
 
 // Popup asks for the current status.
 chrome.runtime.onMessage.addListener((msg: unknown, _sender, reply) => {
   if ((msg as { type?: string })?.type === "get-status") {
-    reply({ connected: agentConnected, tracking: tracker.isTracking, links: tracker.recordsLinks });
+    reply({ connected: agentConnected, tracking: tracker.isTracking, links: tracker.recordsLinks, open: openTabs.recording });
   }
   return false;
 });

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Company Work Monitor",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Records website name and time during working hours for the company monitoring system.",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "idle", "alarms", "nativeMessaging"],
