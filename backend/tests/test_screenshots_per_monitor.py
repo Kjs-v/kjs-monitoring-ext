@@ -67,7 +67,9 @@ async def test_an_older_agent_still_sends_all_monitors_in_one(app_client, db):
     await _shot(app_client, dev, ago(5))
     assert (await db.scalar(select(Screenshot))).monitor is None
     params = {"employee_id": "EMP-1", "date": _day()}
-    assert (await app_client.get("/api/admin/screenshots", headers=owner, params=params)).json()["screenshots"][0]["monitor"] is None
+    assert (await app_client.get("/api/admin/screenshots", headers=owner, params=params)).json()["screenshots"][0][
+        "monitor"
+    ] is None
 
 
 async def test_the_crm_gets_the_monitor_too(app_client):
