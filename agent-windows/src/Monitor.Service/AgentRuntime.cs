@@ -93,7 +93,7 @@ public sealed class AgentRuntime
         {
             lock (_gate)
             {
-                if (!_localCheck && _state != DeviceStates.Locked) return null;
+                if (_revoked || (!_localCheck && _state != DeviceStates.Locked)) return null; // removed: nobody could unlock it
                 var phase = _localCheck ? LockPhases.Checking
                     : _lockStatus == "pending" ? LockPhases.Pending
                     : _lockStatus == "rejected" ? LockPhases.Rejected
@@ -185,6 +185,7 @@ public sealed class AgentRuntime
     {
         lock (_gate)
         {
+            if (_revoked) return;
             if (_state != DeviceStates.Locked) _lockMessage = message;
             _localCheck = true;
         }
@@ -197,6 +198,18 @@ public sealed class AgentRuntime
         lock (_gate) _localCheck = false;
         Persist();
         _signals.RefreshState.Set();
+    }
+
+    /// <summary>Enrolled again, maybe for someone else: lock reports from before are not theirs.</summary>
+    public void StartNewEnrollment()
+    {
+        _store.ClearLockReports();
+        lock (_gate)
+        {
+            _localCheck = false;
+            SetStateLocked(DeviceStates.OffDuty, null);
+        }
+        Persist();
     }
 
     public void SetUnlockPending()

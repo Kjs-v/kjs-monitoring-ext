@@ -1,10 +1,12 @@
 """lock.idle_lock_always: no mouse or keyboard for idle_lock_min locks, whatever else is going on."""
 
+import httpx
 import pytest
 from sqlalchemy import select
 
 from app.core.runtime_config import ConfigError, get_runtime_config
 from app.models import LockEvent
+from app.services.crm_client import CrmApiClient, set_crm_client
 from tests.conftest import ago, crm_event, enroll, now
 from tests.test_lock import _idle, _report_gap, _setup, _state
 
@@ -141,3 +143,23 @@ async def test_odd_values_are_refused_and_the_old_config_stays(app_client, confi
         pass
     assert get_runtime_config().config.lock.idle_lock_always is False
     assert get_runtime_config().config == before
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [],
+        "x",
+        None,
+        {"changes": [{}]},
+        {"changes": ["x"]},
+        {"changes": None},
+        {"changes": [{"id": 1, "employee_id": 1, "event": "punch_in", "at": 5}]},
+    ],
+)
+async def test_a_wrong_crm_answer_never_stops_the_lock(app_client, monkeypatch, answer):
+    _, dev, _ = await _setup(app_client)
+    _always(monkeypatch)
+    broken = CrmApiClient("http://crm", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=answer)))
+    set_crm_client(broken)
+    assert (await _idle(app_client, dev, 16))["reason"] == "locked"

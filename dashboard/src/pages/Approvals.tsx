@@ -40,7 +40,8 @@ export function Approvals() {
                 {r.escalated && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800">escalated</span>}
               </div>
               <div className="text-sm text-slate-700">
-                Laptop closed or idle {time(r.closed_at)} – {time(r.reopened_at)} ·{" "}
+                Laptop closed or idle {time(r.closed_at)} – {time(r.reopened_at)} (
+                {minutes((Date.parse(r.reopened_at) - Date.parse(r.closed_at)) / 60_000)}) ·{" "}
                 <span className="font-medium">{minutes(r.working_gap_min)} of working time</span>
               </div>
               <div className="text-sm">

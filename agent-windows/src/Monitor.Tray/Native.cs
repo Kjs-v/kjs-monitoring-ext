@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using Monitor.Core.Tracking;
 
 namespace Monitor.Tray;
 
@@ -53,8 +54,26 @@ internal static class Native
 
     private static readonly uint OwnSession = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
 
-    /// <summary>This Windows user is the one at the screen (the service starts the tray only there).</summary>
-    public static bool IsActiveSession() => WTSGetActiveConsoleSessionId() == OwnSession;
+    private const int WtsUserName = 5, WtsConnectState = 8, WtsActive = 0;
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int info, out IntPtr buffer, out uint bytes);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr memory);
+
+    private static T? SessionInfo<T>(uint session, int info, Func<IntPtr, T> read)
+    {
+        if (!WTSQuerySessionInformation(IntPtr.Zero, session, info, out var buffer, out _)) return default;
+        try { return read(buffer); }
+        finally { WTSFreeMemory(buffer); }
+    }
+
+    /// <summary>Does the idle time of this Windows user count? See <see cref="IdleLockRule.SessionCounts"/>.</summary>
+    public static bool SessionCounts()
+    {
+        var console = WTSGetActiveConsoleSessionId();
+        return IdleLockRule.SessionCounts(OwnSession, console,
+            SessionInfo<int?>(OwnSession, WtsConnectState, p => Marshal.ReadInt32(p)) == WtsActive,
+            () => SessionInfo(console, WtsUserName, Marshal.PtrToStringUni) ?? "");
+    }
 
     /// <summary>Time since the last keyboard/mouse input (no key data is read).</summary>
     public static TimeSpan IdleTime()

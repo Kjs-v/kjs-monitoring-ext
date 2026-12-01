@@ -200,6 +200,11 @@ public sealed class LocalStore : IDisposable
         }
     }
 
+    public void ClearLockReports()
+    {
+        lock (_gate) Exec("DELETE FROM lock_reports");
+    }
+
     public int LockReportCount() => Count("lock_reports");
 
     public int QueueLength() => Count("events") + Count("shots") + Count("lock_reports");

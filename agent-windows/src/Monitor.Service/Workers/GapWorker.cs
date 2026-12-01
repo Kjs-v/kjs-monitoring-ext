@@ -17,6 +17,8 @@ public sealed class GapWorker(
 {
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan JumpThreshold = TimeSpan.FromSeconds(90);
+    /// <summary>The tray and this service notice a wake-up at different moments (ticks of 5 and 15 s).</summary>
+    private static readonly TimeSpan IdleSlack = TimeSpan.FromSeconds(45);
     private readonly Lock _gate = new();
     private DateTimeOffset _lastTick;
     private string _stateAtTick = "";
@@ -77,8 +79,8 @@ public sealed class GapWorker(
         {
             var cfg = runtime.Config.Lock;
             if (!runtime.IdleLockOn) return;
-            if (GapRules.Trim(since, now, store.GetTime("last_gap_end")) is not { } gap) return;
-            if ((gap.ReopenedAt - gap.ClosedAt).TotalMinutes < cfg.IdleLockMin) return;
+            if (GapRules.Trim(since, now, LastGapEnd(now)) is not { } gap) return;
+            if (gap.ReopenedAt - gap.ClosedAt < TimeSpan.FromMinutes(cfg.IdleLockMin) - IdleSlack) return;
             store.SetTime("last_gap_end", gap.ReopenedAt);
             store.EnqueueLockReport(runtime.ToServerTime(gap.ClosedAt), runtime.ToServerTime(gap.ReopenedAt), "idle");
             log.LogInformation("No input since {Since:o}: locking", gap.ClosedAt);
@@ -86,6 +88,10 @@ public sealed class GapWorker(
             signals.Upload.Set();
         }
     }
+
+    /// <summary>Null when it lies in the future: it was saved before the clock was set back.</summary>
+    private DateTimeOffset? LastGapEnd(DateTimeOffset now) =>
+        store.GetTime("last_gap_end") is { } end && end <= now + JumpThreshold ? end : null;
 
     private void MarkAlive(DateTimeOffset now)
     {
@@ -97,7 +103,7 @@ public sealed class GapWorker(
 
     private void HandleGap(DateTimeOffset closedAt, DateTimeOffset reopenedAt, string stateAtClose, string kind)
     {
-        var trimmed = GapRules.Trim(closedAt, reopenedAt, store.GetTime("last_gap_end"));
+        var trimmed = GapRules.Trim(closedAt, reopenedAt, LastGapEnd(reopenedAt));
         if (trimmed is null) return;
         (closedAt, reopenedAt) = trimmed.Value;
         var gap = reopenedAt - closedAt;

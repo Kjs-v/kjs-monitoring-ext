@@ -12,6 +12,7 @@ internal sealed class IdleWatcher : IDisposable
     private readonly IdleLockRule _rule = new();
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 5000 };
     private bool _sending;
+    private DateTimeOffset? _logged;
 
     public IdleWatcher(PipeClient pipe, Func<(bool, AgentConfig)> status)
     {
@@ -26,9 +27,10 @@ internal sealed class IdleWatcher : IDisposable
         if (_sending) return;
         var (counting, cfg) = _status();
         var now = DateTimeOffset.UtcNow;
-        // Input is per Windows user: someone switched away is always idle and must not lock the one working.
-        if (_rule.Check(now, counting && Native.IsActiveSession(), Native.IdleTime(), cfg.Lock) is not { } since) return;
-        TrayLog.Info($"No input for {(now - since).TotalMinutes:F0} min: asking the service to lock");
+        if (_rule.Check(now, counting && Native.SessionCounts(), Native.IdleTime(), cfg.Lock) is not { } since) return;
+        if (_logged != since) // once, not at every retry while the service is down
+            TrayLog.Info($"No input for {(now - since).TotalMinutes:F0} min: asking the service to lock");
+        _logged = since;
         _sending = true;
         try
         {

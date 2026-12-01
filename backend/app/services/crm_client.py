@@ -72,6 +72,16 @@ def _parse_change(item: dict) -> AttendanceChange:
     )
 
 
+def _parse_changes(data: object) -> list[AttendanceChange]:
+    """A wrong answer is a CRM failure like any other, never a crash (a lock report would be retried for ever)."""
+    if not isinstance(data, dict):
+        raise CrmError("CRM answered without an object")
+    try:
+        return [_parse_change(c) for c in data.get("changes", [])]
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        raise CrmError(f"CRM answered with a wrong change: {e!r}") from e
+
+
 def parse_employee(e: dict) -> CrmEmployee:
     return CrmEmployee(
         employee_id=str(e["employee_id"]),
@@ -111,8 +121,8 @@ class CrmApiClient:
     async def attendance_changes(self, cursor: str | None) -> AttendanceBatch:
         since = cursor or (datetime.now(UTC) - timedelta(days=1)).isoformat()
         data = await self._get("/api/attendance/changes", {"since": since})
+        changes = _parse_changes(data)
         assert isinstance(data, dict)
-        changes = [_parse_change(c) for c in data.get("changes", [])]
         return AttendanceBatch(changes=changes, cursor=data.get("server_time") or since)
 
     async def attendance_for(self, employee_id: str, start: datetime, end: datetime) -> list[AttendanceChange]:
@@ -120,8 +130,7 @@ class CrmApiClient:
             "/api/attendance/events",
             {"employee_id": employee_id, "from": start.isoformat(), "to": end.isoformat()},
         )
-        assert isinstance(data, dict)
-        return [_parse_change(c) for c in data.get("changes", [])]
+        return _parse_changes(data)
 
     async def employees(self) -> list[CrmEmployee]:
         data = await self._get("/api/employees", {})
