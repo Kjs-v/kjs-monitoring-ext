@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.db import utcnow
 from app.core.runtime_config import get_runtime_config
-from app.models import Alert, DailySummary, Device, Employee, LockEvent, UnlockRequest
+from app.models import ActivityEvent, Alert, DailySummary, Device, DeviceState, Employee, LockEvent, UnlockRequest
 from app.services.reports import build_daily_summary, summary_dict
 
 
@@ -56,6 +56,47 @@ async def live_status(db: AsyncSession, employee_ids: set[int] | None) -> list[d
                 "devices": devices,
             }
         )
+    return out
+
+
+USING_MAX_AGE = timedelta(minutes=5)  # activity older than this is not "now"
+SUMMARY_MAX_AGE = timedelta(minutes=2)  # today's numbers of one person are built at most this often
+
+
+async def _using_now(db: AsyncSession, device_ids: list[int]) -> dict[int, str]:
+    """{device: the site or app in front right now}. The browser's site beats the browser's name."""
+    newest: dict[int, tuple[datetime, int, str]] = {}
+    q = select(ActivityEvent).where(
+        ActivityEvent.device_id.in_(device_ids or [-1]),
+        ActivityEvent.ended_at >= utcnow() - USING_MAX_AGE,
+        ActivityEvent.is_idle.is_(False),
+    )
+    for e in (await db.scalars(q)).all():
+        name = e.domain if e.source == "web" else e.app_name
+        if name:
+            key = (e.ended_at, 1 if e.source == "web" else 0, name)
+            newest[e.device_id] = max(newest.get(e.device_id, key), key)
+    return {d: name for d, (_, _, name) in newest.items()}
+
+
+async def team_day(db: AsyncSession, day: date) -> list[dict[str, Any]]:
+    """Everyone's live state and their numbers for one day, in one call (the CRM's team page). Today's numbers are
+    built when older than SUMMARY_MAX_AGE; a past day is read as saved (its raw data may be gone by now)."""
+    people = await live_status(db, None)
+    now = utcnow()
+    today = day == now.astimezone(get_runtime_config().config.tz).date()
+    by_crm = {e.crm_employee_id: e for e in (await db.scalars(select(Employee).where(Employee.status == "active"))).all()}
+    rows = {r.employee_id: r for r in (await db.scalars(select(DailySummary).where(DailySummary.date == day.isoformat()))).all()}
+    working = [d["device_id"] for p in people for d in p["devices"] if d["state"] == DeviceState.WORKING]
+    using = await _using_now(db, working) if today else {}
+    out = []
+    for p in people:
+        emp = by_crm[p["employee_id"]]
+        row = rows.get(emp.id)
+        if today and p["devices"] and (row is None or now - row.updated_at > SUMMARY_MAX_AGE):
+            row = await build_daily_summary(db, emp, day)
+        first = next((using[d["device_id"]] for d in p["devices"] if d["device_id"] in using), None)
+        out.append({**p, "using": first, "day": summary_dict(row, emp) if row else None})
     return out
 
 

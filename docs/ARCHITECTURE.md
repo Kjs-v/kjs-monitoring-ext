@@ -363,6 +363,7 @@ Interactive docs (dev/staging): `http://<server>/api/docs`.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/crm/live-status` | State of every employee and device |
+| GET | `/api/crm/team-day?date=` | Everyone in one call: live state, the app or site in use now, and the day's numbers (a past day is read as saved) |
 | GET | `/api/crm/alerts?since=&open_only=` | Alerts |
 | GET | `/api/crm/reports/daily?employee_id=&date=` | Daily summary |
 | GET | `/api/crm/reports/range?employee_id=&from=&to=` | Up to 92 days, with totals |
