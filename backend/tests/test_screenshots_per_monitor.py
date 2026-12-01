@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 from sqlalchemy import select
 
-from app.core.runtime_config import get_runtime_config
+from app.core.runtime_config import RetentionConfig, get_runtime_config
 from app.models import Screenshot
 from tests.conftest import CRM_HEADERS, ago, crm_event, enroll, make_admin, now, seed_people
 
@@ -45,6 +45,7 @@ async def test_off_unless_configured_and_15_days(app_client):
     _, _, reg = await _setup(app_client)
     assert reg["config"]["tracking"]["screenshot_per_monitor"] is False
     assert get_runtime_config().config.retention.screenshots_days == 15
+    assert RetentionConfig().screenshots_days == 15  # also when the file does not say
 
 
 async def test_one_moment_on_two_monitors_is_two_readable_pictures_but_one_in_reports(app_client):
