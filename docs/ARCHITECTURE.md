@@ -121,7 +121,7 @@ Explicitly **not** collected: keystrokes, passwords, webcam, microphone, page co
 - Sends to `Monitor.NativeHost` via native messaging (no server credentials in the browser).
 - Force-installed with `ExtensionInstallForcelist` from the Chrome Web Store as an **unlisted** item. Self-hosted `.crx` force-install only works on domain-joined / managed PCs.
 - Policies (`deploy/policies/apply-browser-policies.ps1`): incognito / InPrivate, guest mode and new profiles off; `NativeMessagingUserLevelHosts=0` so a user cannot register a fake host.
-- Records domain + title only (never the full URL).
+- Records domain + title. With `tracking.record_links: true` also the page link, never its login, `?query` or `#fragment` (removed in the browser and again on the server).
 - Does nothing when the service reports state ≠ `WORKING`.
 
 ### 3.3 Backend (`backend/`) — built

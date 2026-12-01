@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { domainOf, Tracker } from "../src/tracker.js";
+import { domainOf, linkOf, Tracker } from "../src/tracker.js";
 
 const T0 = Date.UTC(2026, 10, 26, 5, 0, 0);
 const sec = (s: number) => T0 + s * 1000;
@@ -15,6 +15,34 @@ describe("domainOf", () => {
     for (const u of ["chrome://settings", "edge://newtab", "file:///C:/x.pdf", "chrome-extension://abc/p.html", "about:blank", "", "nonsense"])
       expect(domainOf(u)).toBeNull();
     expect(domainOf(undefined)).toBeNull();
+  });
+});
+
+describe("linkOf", () => {
+  it("drops login, query and fragment", () => {
+    expect(linkOf("https://user:pw@www.a.com:8443/x/y?token=secret#frag")).toBe("https://www.a.com:8443/x/y");
+    expect(linkOf("chrome://settings")).toBeNull();
+    expect(linkOf("https://a.com/" + "x".repeat(3000))!.length).toBe(1000);
+  });
+});
+
+describe("links", () => {
+  it("off by default; on: a new page is a new span; off again drops unsent links", () => {
+    const t = new Tracker();
+    t.setTracking(true, sec(0), tab("https://a.com/one"));
+    t.switchTo(tab("https://a.com/two"), sec(10));
+    t.switchTo(null, sec(20));
+    expect(t.take().map((e) => e.url)).toEqual([undefined]);
+    t.setLinks(true);
+    t.switchTo(tab("https://a.com/one?q=1"), sec(30));
+    t.switchTo(tab("https://a.com/one?q=2"), sec(35)); // same page
+    t.switchTo(tab("https://a.com/two"), sec(40));
+    t.switchTo(null, sec(50));
+    const ev = t.take();
+    expect(ev.map((e) => e.url)).toEqual(["https://a.com/one", "https://a.com/two"]);
+    t.restore(ev);
+    t.setLinks(false);
+    expect(t.take().every((e) => !("url" in e))).toBe(true);
   });
 });
 

@@ -10,8 +10,8 @@ namespace Monitor.NativeHost;
 
 /// <summary>
 /// Chrome/Edge native-messaging host (started by the browser for the monitoring extension).
-/// Extension -> host: {"type":"events","events":[{"domain","title","started_at","ended_at"}]}
-/// Host -> extension: {"type":"status","tracking":true|false}
+/// Extension -> host: {"type":"events","events":[{"domain","title","url"?,"started_at","ended_at"}]}
+/// Host -> extension: {"type":"status","tracking":true|false,"connected":true|false,"links":true|false}
 /// Web activity is forwarded to the service over the local pipe; the browser never sees server credentials.
 /// </summary>
 internal static class Program
@@ -22,6 +22,7 @@ internal static class Program
     {
         public string? Domain { get; set; }
         public string? Title { get; set; }
+        public string? Url { get; set; }
         public DateTimeOffset StartedAt { get; set; }
         public DateTimeOffset EndedAt { get; set; }
     }
@@ -37,6 +38,7 @@ internal static class Program
         [JsonPropertyName("type")] public string Type { get; set; } = "status";
         [JsonPropertyName("tracking")] public bool Tracking { get; set; }
         [JsonPropertyName("connected")] public bool Connected { get; set; }
+        [JsonPropertyName("links")] public bool Links { get; set; }
     }
 
     private static readonly Lock StdoutGate = new();
@@ -52,7 +54,7 @@ internal static class Program
         {
             if (m.Type != PipeTypes.Status) return;
             tracking = m.Tracking == true;
-            Write(stdout, new StatusOut { Tracking = tracking, Connected = true });
+            Write(stdout, new StatusOut { Tracking = tracking, Connected = true, Links = m.Config?.Tracking.RecordLinks == true });
         };
         pipe.ConnectionChanged += c => { if (!c) Write(stdout, new StatusOut { Tracking = false, Connected = false }); };
         pipe.Start();
@@ -81,6 +83,7 @@ internal static class Program
                     EndedAt = e.EndedAt,
                     Domain = e.Domain!.Trim().ToLowerInvariant(),
                     WindowTitle = e.Title,
+                    Url = e.Url,
                 })
                 .ToList();
             if (events.Count > 0) await pipe.TrySendAsync(new PipeMessage { Type = PipeTypes.Events, Events = events });

@@ -175,6 +175,7 @@ async def timeline(employee_id: str, date_: date = Query(alias="date"), admin: A
                 "app_name": e.app_name,
                 "window_title": e.window_title,
                 "domain": e.domain,
+                "url": e.url,
                 "is_idle": e.is_idle,
                 "category": e.category,
             }

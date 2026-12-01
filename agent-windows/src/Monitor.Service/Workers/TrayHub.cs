@@ -156,6 +156,7 @@ public sealed class TrayHub : BackgroundService
                         AppName = Cap(e.AppName, 500),
                         WindowTitle = Cap(e.WindowTitle, 2000),
                         Domain = Cap(e.Domain, 500),
+                        Url = source == "web" && _runtime.Config.Tracking.RecordLinks ? Cap(e.Url, 1000) : null,
                         IsIdle = e.IsIdle,
                     }).ToList();
                 if (events.Count > 0) _store.EnqueueEvents(events);

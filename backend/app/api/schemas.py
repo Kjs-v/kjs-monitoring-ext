@@ -44,6 +44,7 @@ class EventIn(BaseModel):
     app_name: str | None = Field(default=None, max_length=500)
     window_title: str | None = Field(default=None, max_length=2000)
     domain: str | None = Field(default=None, max_length=500)
+    url: str | None = Field(default=None, max_length=4000)
     is_idle: bool = False
 
 

@@ -149,6 +149,7 @@ class ActivityEvent(Base):
     app_name: Mapped[str | None] = mapped_column(String(200))
     window_title: Mapped[str | None] = mapped_column(String(500))
     domain: Mapped[str | None] = mapped_column(String(255))
+    url: Mapped[str | None] = mapped_column(String(1000))  # only with tracking.record_links
     is_idle: Mapped[bool] = mapped_column(Boolean, default=False)
     category: Mapped[str | None] = mapped_column(String(20))
 

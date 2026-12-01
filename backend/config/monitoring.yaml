@@ -28,6 +28,7 @@ tracking:
   screenshot_max_width: 1920     # downscale wider screens to save disk
   activity_sample_sec: 10        # how often the active window is sampled
   activity_batch_sec: 120        # how often activity is uploaded
+  record_links: false            # true = also page links (never the part after ? or #). Tell employees first
   idle_threshold_min: 5          # no mouse/keyboard input for N min = idle
   heartbeat_sec: 120
   browser_processes:             # used so browser time is not double counted

@@ -27,6 +27,7 @@ public sealed class TrackingConfig
     public int ScreenshotMaxWidth { get; set; } = 1920;
     public int ActivitySampleSec { get; set; } = 10;
     public int ActivityBatchSec { get; set; } = 120;
+    public bool RecordLinks { get; set; }
     public int IdleThresholdMin { get; set; } = 5;
     public int HeartbeatSec { get; set; } = 120;
     public List<string> BrowserProcesses { get; set; } = ["chrome.exe", "msedge.exe"];
