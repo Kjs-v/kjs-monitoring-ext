@@ -14,6 +14,7 @@ public sealed class OpenItemTracker
 {
     /// <summary>A title that changes all the time (a timer, a progress bar) must not become thousands of items.</summary>
     public const int MaxTitlesPerHour = 120;
+    public const string ChangingTitle = "(changing title)";
     public const int MaxClosed = 2000;
     private static readonly TimeSpan MaxPause = TimeSpan.FromSeconds(90);
 
@@ -24,7 +25,7 @@ public sealed class OpenItemTracker
     }
 
     private readonly Dictionary<SeenItem, Span> _open = [];
-    private readonly Dictionary<(string Kind, string Item), int> _titles = [];
+    private readonly Dictionary<(string Kind, string Item), HashSet<string>> _titles = [];
     private readonly List<Span> _closed = [];
     private List<OpenItemDto> _unsent = [];
     private DateTimeOffset _last, _titlesSince;
@@ -44,15 +45,14 @@ public sealed class OpenItemTracker
         foreach (var raw in seen)
         {
             var s = raw with { App = Cut(raw.App, 500) ?? "unknown", Title = Cut(raw.Title, 2000), Item = Cut(raw.Item, 200) ?? "" };
-            if (!_open.ContainsKey(s))
+            if (s.Title is { } title)
             {
-                var key = (s.Kind, s.Item);
-                var n = _titles.GetValueOrDefault(key);
-                // Too many titles for one window this hour: the one open now stays.
-                if (n >= MaxTitlesPerHour && _open.Keys.Any(o => o.Kind == s.Kind && o.Item == s.Item && current.Add(o))) continue;
-                _titles[key] = n + 1;
-                _open[s] = new Span { Seen = s, Start = now, End = now };
+                var seenTitles = _titles.TryGetValue((s.Kind, s.Item), out var known) ? known : _titles[(s.Kind, s.Item)] = [];
+                // Too many different titles for one window this hour: no more of them, but never a wrong one.
+                if (!seenTitles.Contains(title) && seenTitles.Count >= MaxTitlesPerHour) s = s with { Title = ChangingTitle };
+                else seenTitles.Add(title);
             }
+            if (!_open.ContainsKey(s)) _open[s] = new Span { Seen = s, Start = now, End = now };
             current.Add(s);
         }
         foreach (var gone in _open.Keys.Where(k => !current.Contains(k)).ToList())

@@ -62,7 +62,7 @@ function siteOf(url: string | undefined): string | null {
 
 export class OpenTabs {
   private open = new Map<string, Span>();
-  private titles = new Map<string, number>();
+  private titles = new Map<string, Set<string>>();
   private titlesSince = 0;
   private closed: Span[] = [];
   private unsent: OpenItem[] = [];
@@ -107,25 +107,15 @@ export class OpenTabs {
       const domain = siteOf(t.url);
       if (domain === null || t.id === undefined || t.incognito) continue;
       const tab = String(t.id);
-      const title = cut(t.title ?? "");
+      const title = this.titleOf(`${tab} ${t.url}`, cut(t.title ?? "")); // the address is only compared here
       const url = this.links ? linkOf(t.url) : null;
       const key = JSON.stringify([tab, domain, title, url]);
       let span = this.open.get(key);
       if (!span) {
-        const page = `${tab} ${t.url}`; // only compared here, never recorded
-        const n = this.titles.get(page) ?? 0;
-        const before = [...this.open].find(([, s]) => s.tab === tab && s.domain === domain);
-        if (n >= MAX_TITLES_PER_HOUR && before) {
-          // Too many titles of this page this hour: the one open now stays.
-          span = before[1];
-          seen.add(before[0]);
-        } else {
-          this.titles.set(page, n + 1);
-          span = { tab, domain, title, url, start: now, end: now, soundMs: 0, audible: false };
-          this.open.set(key, span);
-          seen.add(key);
-        }
-      } else seen.add(key);
+        span = { tab, domain, title, url, start: now, end: now, soundMs: 0, audible: false };
+        this.open.set(key, span);
+      }
+      seen.add(key);
       if (span.audible) span.soundMs += now - span.end;
       span.end = now;
       span.audible = t.audible === true;
@@ -152,6 +142,14 @@ export class OpenTabs {
   giveBack(items: OpenItem[]): void {
     this.unsent = [...items, ...this.unsent].slice(-MAX_CLOSED);
     if (!this.links) for (const i of this.unsent) delete i.url;
+  }
+
+  /** Too many different titles of one page this hour: no more of them, but never a wrong one. */
+  private titleOf(page: string, title: string): string {
+    const known = this.titles.get(page) ?? new Set<string>();
+    if (!known.has(title) && known.size >= MAX_TITLES_PER_HOUR) return "(changing title)";
+    this.titles.set(page, known.add(title));
+    return title;
   }
 
   private item(s: Span): OpenItem {
