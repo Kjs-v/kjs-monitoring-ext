@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
 using Monitor.Core.Api;
 
@@ -16,6 +18,7 @@ public sealed class LocalStore : IDisposable
 {
     public const int MaxQueuedEvents = 200_000;
     public const int MaxQueuedShots = 300;
+    public const int MaxQueuedOpenItems = 20_000;
 
     private readonly SqliteConnection _db;
     private readonly Lock _gate = new();
@@ -31,6 +34,8 @@ public sealed class LocalStore : IDisposable
         Exec("""
             CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS open_items (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE,
+                                                   json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS shots (id INTEGER PRIMARY KEY AUTOINCREMENT, taken_at TEXT NOT NULL,
                                               monitor_count INTEGER NOT NULL, path TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS lock_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, closed_at TEXT NOT NULL,
@@ -126,6 +131,69 @@ public sealed class LocalStore : IDisposable
         }
     }
 
+    // ---- open items -------------------------------------------------------------------------------------------
+    /// <summary>Only the newest state of each item is kept, so hours offline do not fill the queue.</summary>
+    public void EnqueueOpenItems(IEnumerable<OpenItemDto> items)
+    {
+        lock (_gate)
+        {
+            using var tx = _db.BeginTransaction();
+            foreach (var i in items)
+            {
+                var text = string.Join('\u001f', i.Kind, i.Item, i.AppName, i.Title, i.Domain, i.Url, i.StartedAt.UtcTicks);
+                var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+                // REPLACE gives a new id: an item that grew while it was being sent is not deleted with the sent one
+                using var cmd = Cmd("INSERT OR REPLACE INTO open_items(key, json) VALUES($k,$j)", ("$k", key), ("$j", Json.Serialize(i)));
+                cmd.Transaction = tx;
+                cmd.ExecuteNonQuery();
+            }
+            using (var trim = Cmd("DELETE FROM open_items WHERE id NOT IN (SELECT id FROM open_items ORDER BY id DESC LIMIT $max)",
+                                  ("$max", MaxQueuedOpenItems)))
+            {
+                trim.Transaction = tx;
+                trim.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
+    /// <summary>The oldest; a row that can't be read is dropped, or it would block the queue for ever.</summary>
+    public List<(long Id, OpenItemDto Item)> PeekOpenItems(int max)
+    {
+        lock (_gate)
+        {
+            var list = new List<(long, OpenItemDto)>();
+            var bad = new List<long>();
+            using (var cmd = Cmd("SELECT id, json FROM open_items ORDER BY id LIMIT $n", ("$n", max)))
+            using (var r = cmd.ExecuteReader())
+                while (r.Read())
+                {
+                    OpenItemDto? item = null;
+                    try { item = Json.Deserialize<OpenItemDto>(r.GetString(1)); }
+                    catch (System.Text.Json.JsonException) { }
+                    if (item is not null) list.Add((r.GetInt64(0), item));
+                    else bad.Add(r.GetInt64(0));
+                }
+            DeleteOpenItems(bad);
+            return list;
+        }
+    }
+
+    public void DeleteOpenItems(IEnumerable<long> ids)
+    {
+        lock (_gate)
+        {
+            using var tx = _db.BeginTransaction();
+            foreach (var id in ids)
+            {
+                using var cmd = Cmd("DELETE FROM open_items WHERE id=$id", ("$id", id));
+                cmd.Transaction = tx;
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
     // ---- screenshots ------------------------------------------------------------------------------------------
     public void EnqueueShot(DateTimeOffset takenAt, int monitorCount, byte[] jpeg)
     {
@@ -202,7 +270,7 @@ public sealed class LocalStore : IDisposable
 
     public int LockReportCount() => Count("lock_reports");
 
-    public int QueueLength() => Count("events") + Count("shots") + Count("lock_reports");
+    public int QueueLength() => Count("events") + Count("open_items") + Count("shots") + Count("lock_reports");
 
     private int Count(string table)
     {

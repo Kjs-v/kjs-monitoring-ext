@@ -9,6 +9,7 @@ public static class PipeTypes
     // client -> service
     public const string Hello = "hello";            // role: "tray" | "native"
     public const string Events = "events";          // events[]
+    public const string OpenItems = "open_items";   // open_items[]
     public const string Screenshot = "screenshot";  // taken_at, monitor_count, image_base64
     public const string UnlockRequest = "unlock.request"; // reason_code, reason_text
     public const string Lid = "lid";                // lid_open, at
@@ -59,6 +60,9 @@ public sealed class PipeMessage
 
     // events
     public List<ActivityEvent>? Events { get; set; }
+
+    // open_items
+    public List<OpenItemDto>? OpenItems { get; set; }
 
     // screenshot
     public DateTimeOffset? TakenAt { get; set; }

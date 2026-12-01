@@ -50,6 +50,37 @@ internal static class Native
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? name);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr hwnd, int index);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+    private const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, DWMWA_CLOAKED = 14;
+    private const int DWM_CLOAKED_SHELL = 2; // on another virtual desktop: open all the same
+    private const uint GW_OWNER = 4;
+
+    /// <summary>The windows a person sees in the task bar, minimized ones and other virtual desktops included.</summary>
+    public static List<(IntPtr Handle, uint Pid, string Title)> AppWindows()
+    {
+        var list = new List<(IntPtr, uint, string)>();
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd)) return true;
+            var style = GetWindowLong(hwnd, GWL_EXSTYLE);
+            var app = (style & WS_EX_APPWINDOW) != 0;
+            if (!app && ((style & WS_EX_TOOLWINDOW) != 0 || GetWindow(hwnd, GW_OWNER) != IntPtr.Zero)) return true;
+            // store apps that are not open keep a hidden ("cloaked") window
+            if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out var cloaked, sizeof(int)) == 0 && cloaked is not (0 or DWM_CLOAKED_SHELL)) return true;
+            var title = WindowTitle(hwnd);
+            if (title.Length == 0) return true;
+            GetWindowThreadProcessId(hwnd, out var pid);
+            list.Add((hwnd, pid, title));
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
     /// <summary>Time since the last keyboard/mouse input (no key data is read).</summary>
     public static TimeSpan IdleTime()
     {

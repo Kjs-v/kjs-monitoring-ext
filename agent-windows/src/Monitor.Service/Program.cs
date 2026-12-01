@@ -26,6 +26,7 @@ builder.Services.AddSingleton(_ => new TokenStore(AgentPaths.TokenFile));
 builder.Services.AddSingleton<Signals>();
 builder.Services.AddSingleton<AgentRuntime>();
 builder.Services.AddSingleton<GapWorker>();
+builder.Services.AddSingleton<OpenItemQueue>();
 builder.Services.AddSingleton<TrayHub>();
 
 builder.Services.AddHostedService(sp => sp.GetRequiredService<GapWorker>());
@@ -33,6 +34,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<TrayHub>());
 builder.Services.AddHostedService<ConnectionWorker>();
 builder.Services.AddHostedService<HeartbeatWorker>();
 builder.Services.AddHostedService<UploadWorker>();
+builder.Services.AddHostedService<ProcessWatcher>();
 if (isService) builder.Services.AddHostedService<TrayWatchdog>();
 
 var host = builder.Build();

@@ -21,16 +21,18 @@ public sealed class TrayHub : BackgroundService
     private readonly AgentRuntime _runtime;
     private readonly LocalStore _store;
     private readonly GapWorker _gaps;
+    private readonly OpenItemQueue _openItems;
     private readonly Signals _signals;
     private readonly ILogger<TrayHub> _log;
     private readonly ConcurrentDictionary<Client, byte> _clients = new();
     private readonly string _installDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\');
 
-    public TrayHub(AgentRuntime runtime, LocalStore store, GapWorker gaps, Signals signals, ILogger<TrayHub> log)
+    public TrayHub(AgentRuntime runtime, LocalStore store, GapWorker gaps, OpenItemQueue openItems, Signals signals, ILogger<TrayHub> log)
     {
         _runtime = runtime;
         _store = store;
         _gaps = gaps;
+        _openItems = openItems;
         _signals = signals;
         _log = log;
         _runtime.Changed += () => _ = BroadcastAsync();
@@ -160,6 +162,25 @@ public sealed class TrayHub : BackgroundService
                         IsIdle = e.IsIdle,
                     }).ToList();
                 if (events.Count > 0) _store.EnqueueEvents(events);
+                break;
+
+            case PipeTypes.OpenItems when msg.OpenItems is { Count: > 0 } opened:
+                // The last part of a working period arrives just after it ended: the server cuts it to working time.
+                var cfg = _runtime.Config.Tracking;
+                if (!_runtime.Enrolled || !cfg.Enabled || !cfg.OpenItemsEnabled) return;
+                var kind = client.Role == "native" ? "tab" : "window";
+                _openItems.Add(opened.Where(i => i.Kind == kind && i.EndedAt > i.StartedAt).Take(2000).Select(i => new OpenItemDto
+                {
+                    Kind = kind,
+                    Item = Cap(i.Item, 200) ?? "",
+                    AppName = Cap(i.AppName, 500),
+                    Title = Cap(i.Title, 2000),
+                    Domain = Cap(i.Domain, 500),
+                    Url = kind == "tab" && cfg.RecordLinks ? Cap(i.Url, 1000) : null,
+                    SoundSec = Math.Clamp(i.SoundSec, 0, 1_000_000),
+                    StartedAt = i.StartedAt,
+                    EndedAt = i.EndedAt,
+                }));
                 break;
 
             case PipeTypes.Screenshot when client.Role == "tray" && msg.ImageBase64 is not null && msg.TakenAt is { } takenAt:

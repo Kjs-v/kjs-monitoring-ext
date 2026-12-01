@@ -37,6 +37,22 @@ public sealed class ActivityEvent
     public bool IsIdle { get; set; }
 }
 
+/// <summary>Something open: a window, a browser tab or a program (server OpenItemIn).</summary>
+public sealed class OpenItemDto
+{
+    public string Kind { get; set; } = "window";
+    public string Item { get; set; } = "";
+    public string? AppName { get; set; }
+    public string? Title { get; set; }
+    public string? Domain { get; set; }
+    /// <summary>Page link, only with tracking.record_links.</summary>
+    public string? Url { get; set; }
+    public bool System { get; set; }
+    public int SoundSec { get; set; }
+    public DateTimeOffset StartedAt { get; set; }
+    public DateTimeOffset EndedAt { get; set; }
+}
+
 public sealed class LockEventResponse
 {
     public string Action { get; set; } = "none";

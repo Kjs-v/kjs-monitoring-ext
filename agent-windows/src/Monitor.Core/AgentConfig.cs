@@ -28,6 +28,10 @@ public sealed class TrackingConfig
     public int ActivitySampleSec { get; set; } = 10;
     public int ActivityBatchSec { get; set; } = 120;
     public bool RecordLinks { get; set; }
+    public bool OpenItemsEnabled { get; set; }
+    public int OpenItemsSampleSec { get; set; } = 2;
+    public int OpenItemsSec { get; set; } = 60;
+    public bool BackgroundPrograms { get; set; }
     public int IdleThresholdMin { get; set; } = 5;
     public int HeartbeatSec { get; set; } = 120;
     public List<string> BrowserProcesses { get; set; } = ["chrome.exe", "msedge.exe"];
