@@ -138,14 +138,15 @@ async def post_screenshot(
 @router.post("/lock-events", response_model=LockEventOut)
 async def post_lock_event(body: LockEventIn, device: Device = Depends(get_device), db: AsyncSession = DB):
     try:
-        d = await evaluate_gap(db, get_crm_client(), device, body.closed_at, body.reopened_at)
+        d = await evaluate_gap(db, get_crm_client(), device, body.closed_at, body.reopened_at, body.kind)
     except LockError as e:
         raise HTTPException(e.status_code, str(e)) from e
     out = {"action": d.action, "lock_event_id": d.lock_event_id, "working_gap_min": d.working_gap_min, "reason": d.reason}
     if d.action == "lock":
         emp = await db.get(Employee, device.employee_id)
         cfg = get_runtime_config().effective(emp.department, emp.crm_employee_id)
-        out["message"] = cfg.lock.message.format(threshold=cfg.lock.threshold_min)
+        payload = cfg.agent_payload()["lock"]
+        out["message"] = payload["idle_message" if body.kind == "idle" else "message"]
         out["reasons"] = cfg.lock.reasons
     return out
 

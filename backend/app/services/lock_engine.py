@@ -53,9 +53,10 @@ class LockDecision:
 
 
 async def evaluate_gap(
-    db: AsyncSession, crm: CrmClient, device: Device, closed_at: datetime, reopened_at: datetime
+    db: AsyncSession, crm: CrmClient, device: Device, closed_at: datetime, reopened_at: datetime, kind: str = "closed"
 ) -> LockDecision:
-    """Called by the agent after resume/boot with the closed..reopened window."""
+    """Called by the agent after resume/boot with the closed..reopened window, or (kind "idle") when there was no
+    mouse or keyboard input in that window."""
     if reopened_at <= closed_at:
         raise LockError("reopened_at must be after closed_at")
     now = utcnow()
@@ -84,7 +85,12 @@ async def evaluate_gap(
     raw_gap = (reopened_at - closed_at).total_seconds() / 60
     if not cfg.lock.enabled:
         return LockDecision("none", None, 0.0, "lock_disabled")
-    if raw_gap <= cfg.lock.threshold_min:
+    idle = kind == "idle"
+    if idle and cfg.lock.idle_lock_min <= 0:
+        return LockDecision("none", None, 0.0, "lock_disabled")
+    # Idle: reported at exactly the limit; a minute of slack because the laptop hears of a check-in a little late.
+    limit = cfg.lock.idle_lock_min - 1 if idle else cfg.lock.threshold_min
+    if raw_gap <= limit:
         return LockDecision("none", None, 0.0, "below_threshold")
 
     # Make sure breaks / punch-outs during the gap are known before deciding.
@@ -94,7 +100,7 @@ async def evaluate_gap(
         return LockDecision("none", None, 0.0, "crm_unreachable")
 
     gap = round(minutes_in(await working_intervals(db, emp, closed_at, reopened_at)), 1)
-    if gap <= cfg.lock.threshold_min:
+    if gap <= limit:
         return LockDecision("none", None, gap, "gap_outside_working_time")
 
     await db.refresh(device)
@@ -114,7 +120,7 @@ async def evaluate_gap(
     db.add(le)
     device.state = DeviceState.LOCKED
     await db.flush()
-    audit(db, "system", "device_locked", f"device:{device.id}", data={"gap_min": gap, "lock_event_id": le.id})
+    audit(db, "system", "device_locked", f"device:{device.id}", data={"gap_min": gap, "lock_event_id": le.id, "kind": kind})
     await db.commit()
     await hub.send(
         device.id, {"type": "state.changed", "state": DeviceState.LOCKED, "lock_event_id": le.id, "at": now.isoformat()}

@@ -1,9 +1,8 @@
-using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
 using Monitor.Core;
 using Monitor.Core.Ipc;
+using Monitor.Core.Tracking;
 
 namespace Monitor.Tray;
 
@@ -26,37 +25,37 @@ internal sealed class ScreenCapture : IDisposable
 
     private async Task LoopAsync(CancellationToken ct)
     {
-        // First shot at a random point of the first interval so 200 laptops do not all upload at punch-in.
-        var (_, cfg0) = _status();
-        var next = DateTime.UtcNow + TimeSpan.FromSeconds(Random.Shared.Next(60, Math.Max(61, cfg0.Tracking.ScreenshotIntervalMin * 60)));
+        var schedule = new ShotSchedule();
+        string? lastError = null;
         while (!ct.IsCancellationRequested)
         {
             try { await Task.Delay(TimeSpan.FromSeconds(5), ct); }
             catch (OperationCanceledException) { return; }
-            var (tracking, cfg) = _status();
-            var t = cfg.Tracking;
-            var interval = TimeSpan.FromMinutes(Math.Max(1, t.ScreenshotIntervalMin));
-            // A shorter interval from a config change takes effect immediately.
-            if (next - DateTime.UtcNow > interval + TimeSpan.FromSeconds(t.ScreenshotJitterSec))
-                next = DateTime.UtcNow + interval;
-            if (DateTime.UtcNow < next) continue;
-            var jitter = t.ScreenshotJitterSec > 0 ? Random.Shared.Next(-t.ScreenshotJitterSec, t.ScreenshotJitterSec + 1) : 0;
-            next = DateTime.UtcNow + interval + TimeSpan.FromSeconds(jitter);
-            if (!tracking || !t.Enabled || !t.ScreenshotEnabled || !_pipe.Connected) continue;
             try
             {
+                var (tracking, cfg) = _status();
+                var t = cfg.Tracking;
+                var interval = TimeSpan.FromMinutes(Math.Max(1, t.ScreenshotIntervalMin));
+                var jitter = TimeSpan.FromSeconds(Math.Clamp(t.ScreenshotJitterSec, 0, interval.TotalSeconds / 2));
+                if (!schedule.Due(DateTime.UtcNow, tracking && t.Enabled && t.ScreenshotEnabled && _pipe.Connected, interval, jitter))
+                    continue;
+                schedule.Failed(DateTime.UtcNow); // until it worked
                 var (jpeg, monitors) = Capture(t.ScreenshotMaxWidth, t.ScreenshotQuality);
-                await _pipe.TrySendAsync(new PipeMessage
+                var sent = await _pipe.TrySendAsync(new PipeMessage
                 {
                     Type = PipeTypes.Screenshot,
                     TakenAt = DateTimeOffset.UtcNow,
                     MonitorCount = monitors,
                     ImageBase64 = Convert.ToBase64String(jpeg),
                 });
+                if (!sent) continue;
+                schedule.Taken(DateTime.UtcNow, interval, jitter);
+                lastError = null;
             }
-            catch (Exception e) when (e is Win32Exception or ExternalException or ArgumentException or InvalidOperationException)
+            catch (Exception e) // any error: this loop must never end (e.g. workstation locked / secure desktop)
             {
-                TrayLog.Info($"Screenshot skipped: {e.Message}"); // e.g. workstation locked / secure desktop
+                if (e.Message != lastError) TrayLog.Info($"Screenshot skipped, trying again: {e.Message}");
+                lastError = e.Message;
             }
         }
     }

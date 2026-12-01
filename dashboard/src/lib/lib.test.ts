@@ -69,7 +69,7 @@ describe("timeline layout", () => {
       end,
     );
     expect(segs.map((s) => s.kind)).toEqual(["idle", "locked"]);
-    expect(segs[1].label).toBe("Closed 30 min");
+    expect(segs[1].label).toBe("Closed or idle 30 min");
   });
 
   it("window covers activity and ticks are hourly", () => {

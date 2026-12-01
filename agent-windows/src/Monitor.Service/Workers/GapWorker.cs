@@ -70,6 +70,23 @@ public sealed class GapWorker(
         }
     }
 
+    /// <summary>No input for lock.idle_lock_min (from the tray app): lock at once; the server confirms.</summary>
+    public void OnIdle(DateTimeOffset since, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            var cfg = runtime.Config.Lock;
+            if (!runtime.Tracking || !cfg.Enabled || cfg.IdleLockMin <= 0) return;
+            if (GapRules.Trim(since, now, store.GetTime("last_gap_end")) is not { } gap) return;
+            if ((gap.ReopenedAt - gap.ClosedAt).TotalMinutes < cfg.IdleLockMin) return;
+            store.SetTime("last_gap_end", gap.ReopenedAt);
+            store.EnqueueLockReport(runtime.ToServerTime(gap.ClosedAt), runtime.ToServerTime(gap.ReopenedAt), "idle");
+            log.LogInformation("No input since {Since:o}: locking", gap.ClosedAt);
+            runtime.BeginLocalCheck(cfg.IdleMessage);
+            signals.Upload.Set();
+        }
+    }
+
     private void MarkAlive(DateTimeOffset now)
     {
         _lastTick = now;

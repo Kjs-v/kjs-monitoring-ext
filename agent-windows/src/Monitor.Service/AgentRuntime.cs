@@ -41,6 +41,7 @@ public sealed class AgentRuntime
         _config = store.GetJson<AgentConfig>("config") ?? new AgentConfig();
         _configVersion = store.Get("config_version");
         _localCheck = store.Get("local_check") == "1";
+        _lockMessage = store.Get("lock_message");
     }
 
     /// <summary>Raised after any change that the tray / native host must know about.</summary>
@@ -156,6 +157,7 @@ public sealed class AgentRuntime
                 _lockReasons = r.Reasons;
                 _lockError = null;
             }
+            else if (_state != DeviceStates.Locked) _lockMessage = null;
         }
         _log.LogInformation("Lock decision: {Action} ({Reason}, {Gap:F1} working min)", r.Action, r.Reason, r.WorkingGapMin);
         Persist();
@@ -163,9 +165,13 @@ public sealed class AgentRuntime
     }
 
     /// <summary>A long gap was detected while working: show the lock screen until the server answers.</summary>
-    public void BeginLocalCheck()
+    public void BeginLocalCheck(string? message = null)
     {
-        lock (_gate) _localCheck = true;
+        lock (_gate)
+        {
+            if (_state != DeviceStates.Locked) _lockMessage = message;
+            _localCheck = true;
+        }
         Persist();
     }
 
@@ -267,7 +273,7 @@ public sealed class AgentRuntime
         _lockEventId = null;
         _lockStatus = null;
         _lockComment = null;
-        _lockMessage = null;
+        if (!_localCheck) _lockMessage = null; // keep the text while the server is still being asked
         _lockReasons = null;
         _lockError = null;
     }
@@ -291,6 +297,7 @@ public sealed class AgentRuntime
             _store.Set("state", _state);
             _store.Set("lock_event_id", _lockEventId?.ToString());
             _store.Set("lock_status", _lockStatus);
+            _store.Set("lock_message", _lockMessage);
             _store.SetJson("config", _config);
             _store.Set("config_version", _configVersion);
             _store.Set("local_check", _localCheck ? "1" : null);

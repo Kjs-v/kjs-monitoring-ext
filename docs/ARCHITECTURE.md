@@ -224,7 +224,7 @@ The **server** owns the state. The agent caches the last state and obeys it.
 | `LOCKED` | no | no | — | red "Locked" |
 
 - A **break never unlocks** a locked laptop (otherwise: start break → unlocked → end break).
-- **Punch-out releases** a lock when `lock.release_on_punch_out: true`.
+- **Punch-out releases** a lock only when `lock.release_on_punch_out: true` (shipped: `false`, only an admin unlocks).
 - `OFFLINE` is not a state; it is derived from a missing heartbeat (`alerts.offline_after_min`).
 
 ---
@@ -522,10 +522,11 @@ monitering/
 | D11 | **One central config file**, hot-reloaded and pushed to laptops | Change behaviour from the server without redeploying or touching laptops |
 | D12 | Simple asyncio scheduler process instead of Celery | 6 periodic jobs for 200 laptops; fewer moving parts and less RAM on KVM 2 |
 | D13 | **Admin approval is the only way to unlock** (no offline OTP) | Company decision |
-| D14 | A break never unlocks; punch-out releases | Prevents "start break to escape the lock"; no lock after office time |
+| D14 | A break never unlocks; since 1 Dec 2026 neither does punch-out (`release_on_punch_out: false`) | Prevents "start break" or "check out and in from a phone" to escape the lock |
 | D15 | No new locks while the CRM is unreachable (configurable) | Avoids wrongly locking someone who was on a break the server can't see |
 | D16 | Agent on **.NET 10 LTS**, self-contained build | .NET 8 support ended Nov 2026; laptops need no .NET installed |
 | D17 | Screenshots sent as **JPEG**, stored as WebP by the server | No extra imaging library on the laptop; the server already re-encodes, thumbnails and encrypts |
 | D18 | **PowerShell installer** first, MSI later | Works with Intune / GPO scripts / RMM today; check WiX licensing (Open Source Maintenance Fee for v6+) before adding an MSI |
 | D19 | Lock screen shown **immediately** if the laptop was closed while WORKING; removed if the server answers "no lock" | Works offline (no network on reopen) and never needs an offline unlock |
+| D21 | Idle lock (`lock.idle_lock_min`) uses the same lock and admin approval as a closed laptop | Company decision (1 Dec 2026) |
 | D20 | Gap detection by persisted `last_alive` + wall-clock jumps + lid events (not only power events) | Catches shutdown, sleep, hibernate and lid-closed-but-awake with one rule |

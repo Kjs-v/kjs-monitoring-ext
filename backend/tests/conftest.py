@@ -124,3 +124,12 @@ async def crm_event(client, crm_id: str, event: str, at: datetime | None = None,
         payload["at"] = at.isoformat()
     r = await client.post("/api/dev/crm/events", json=payload)
     assert r.status_code == 200, r.text
+
+
+@pytest.fixture
+def check_out_unlocks(app_client, monkeypatch):
+    """The shipped config is admin-only (lock.release_on_punch_out: false); this switches the other choice on."""
+    from app.core.runtime_config import get_runtime_config
+
+    monkeypatch.setattr(get_runtime_config().config.lock, "release_on_punch_out", True)
+    get_runtime_config()._effective_cache.clear()

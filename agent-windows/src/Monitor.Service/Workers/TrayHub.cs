@@ -57,7 +57,7 @@ public sealed class TrayHub : BackgroundService
                 var options = PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None);
                 pipe = NamedPipeServerStreamAcl.Create(AgentPaths.PipeName, PipeDirection.InOut,
                     NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, options,
-                    64 * 1024, 64 * 1024, PipeAcl());
+                    64 * 1024, 64 * 1024, PipeAcl(AgentPaths.DevMode));
                 first = false;
                 await pipe.WaitForConnectionAsync(ct);
             }
@@ -72,16 +72,15 @@ public sealed class TrayHub : BackgroundService
         }
     }
 
-    private static PipeSecurity PipeAcl()
+    internal static PipeSecurity PipeAcl(bool devMode)
     {
         var sec = new PipeSecurity();
         sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
         sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
         // Users may connect, read and write, but not create instances of this pipe (no CreateNewInstance).
         sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
-            PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.Synchronize,
-            AccessControlType.Allow));
-        if (AgentPaths.DevMode && WindowsIdentity.GetCurrent().User is { } me) // dev runs as a normal user
+            PipeClient.UserRights, AccessControlType.Allow));
+        if (devMode && WindowsIdentity.GetCurrent().User is { } me) // dev runs as a normal user
             sec.AddAccessRule(new PipeAccessRule(me, PipeAccessRights.FullControl, AccessControlType.Allow));
         return sec;
     }
@@ -174,6 +173,10 @@ public sealed class TrayHub : BackgroundService
 
             case PipeTypes.Lid when client.Role == "tray" && msg.LidOpen is { } open:
                 _gaps.OnLid(open, msg.At ?? DateTimeOffset.UtcNow);
+                break;
+
+            case PipeTypes.Idle when client.Role == "tray" && msg.At is { } idleSince:
+                _gaps.OnIdle(idleSince, DateTimeOffset.UtcNow);
                 break;
 
             case PipeTypes.UnlockRequest when client.Role == "tray" && !string.IsNullOrWhiteSpace(msg.ReasonCode):

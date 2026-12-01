@@ -54,11 +54,15 @@ class AttendanceConfig(_Strict):
 class LockConfig(_Strict):
     enabled: bool = True
     threshold_min: int = Field(20, ge=1, le=600)
+    idle_lock_min: int = Field(0, ge=0, le=600)  # 0 = off
     escalate_after_min: int = Field(10, ge=1, le=1440)
     release_on_punch_out: bool = True
     lock_when_crm_unreachable: bool = False
     reasons: list[str] = ["meeting", "client_visit", "power_cut", "system_issue", "other"]
     message: str = "This laptop was closed for more than {threshold} minutes during working time."
+    idle_message: str = (
+        "No mouse or keyboard use for {threshold} minutes during working time. Ask your admin to approve the unlock."
+    )
 
     @field_validator("reasons")
     @classmethod
@@ -132,6 +136,8 @@ class MonitoringConfig(_Strict):
             "lock": {
                 "enabled": self.lock.enabled,
                 "threshold_min": self.lock.threshold_min,
+                "idle_lock_min": self.lock.idle_lock_min,
+                "idle_message": self.lock.idle_message.format(threshold=self.lock.idle_lock_min),
                 "reasons": self.lock.reasons,
                 "message": self.lock.message.format(threshold=self.lock.threshold_min),
             },
