@@ -51,8 +51,9 @@ async def test_everyone_is_listed_with_their_day(app_client):
 
 async def test_what_they_use_right_now(app_client):
     dev = await _setup(app_client)
+    # The site was sampled a little before the browser itself: still the site
     await _spans(app_client, dev, ("app", 8, 4, "excel.exe", None, False), ("app", 3, 1, "chrome.exe", None, False),
-                 ("web", 3, 1, "chrome.exe", "example.com", False))
+                 ("web", 3, 1.5, "chrome.exe", "example.com", False))
     assert (await _get(app_client))["EMP-1"]["using"] == "example.com"
     await crm_event(app_client, "EMP-1", "punch_out", ago(0))
     assert (await _get(app_client))["EMP-1"]["using"] is None  # not working: nothing is shown
@@ -97,3 +98,37 @@ async def test_todays_numbers_are_built_at_most_every_two_minutes(app_client):
         (await db.scalar(select(DailySummary))).updated_at = ago(3)
         await db.commit()
     assert (await _get(app_client))["EMP-1"]["day"]["active_min"] == 10
+
+
+async def test_an_app_beats_a_site_left_open_behind_it(app_client):
+    dev = await _setup(app_client)
+    await _spans(app_client, dev, ("app", 4, 1, "excel.exe", None, False), ("web", 4, 0.5, "chrome.exe", "example.com", False))
+    assert (await _get(app_client))["EMP-1"]["using"] == "excel.exe"
+
+
+async def test_idle_now_shows_nothing(app_client):
+    dev = await _setup(app_client)
+    await _spans(app_client, dev, ("app", 8, 3, "excel.exe", None, False), ("app", 3, 1, "excel.exe", None, True))
+    assert (await _get(app_client))["EMP-1"]["using"] is None
+
+
+async def test_yesterday_is_built_again_when_it_is_old(app_client):
+    """A laptop that was offline uploads late."""
+    await _setup(app_client)
+    day = _today() - timedelta(days=1)
+    async with dbmod.session_factory()() as db:
+        emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == "EMP-1"))
+        db.add(DailySummary(employee_id=emp.id, date=day.isoformat(), worked_min=999, updated_at=ago(60)))
+        await db.commit()
+    assert (await _get(app_client, day))["EMP-1"]["day"]["worked_min"] < 999
+
+
+async def test_off_duty_people_are_not_rebuilt_on_every_look(app_client):
+    await _setup(app_client)
+    await _get(app_client)
+    await crm_event(app_client, "EMP-1", "punch_out", ago(0))
+    async with dbmod.session_factory()() as db:
+        row = await db.scalar(select(DailySummary))
+        row.worked_min, row.updated_at = 777, ago(10)
+        await db.commit()
+    assert (await _get(app_client))["EMP-1"]["day"]["worked_min"] == 777
