@@ -41,6 +41,7 @@ internal sealed class ScreenCapture : IDisposable
                 if (!schedule.Due(DateTime.UtcNow, tracking && t.Enabled && t.ScreenshotEnabled && _pipe.Connected, interval, jitter))
                     continue;
                 schedule.Failed(DateTime.UtcNow); // until it worked
+                var count = Screen.AllScreens.Length; // with the pictures: monitors can be unplugged while they are sent
                 var shots = t.ScreenshotPerMonitor
                     ? CaptureEach(t.ScreenshotMaxWidth, t.ScreenshotQuality)
                     : [(null, Capture(SystemInformation.VirtualScreen, t.ScreenshotMaxWidth, t.ScreenshotQuality))];
@@ -51,7 +52,7 @@ internal sealed class ScreenCapture : IDisposable
                     {
                         Type = PipeTypes.Screenshot,
                         TakenAt = takenAt,
-                        MonitorCount = Screen.AllScreens.Length,
+                        MonitorCount = Math.Max(count, monitor ?? 1),
                         Monitor = monitor,
                         ImageBase64 = Convert.ToBase64String(jpeg),
                     });
@@ -81,11 +82,15 @@ internal sealed class ScreenCapture : IDisposable
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or ArgumentException or System.Runtime.InteropServices.ExternalException)
             {
                 error = e;
+                if (e.Message != _lastMonitorError) TrayLog.Info($"Monitor {n} not captured: {e.Message}"); // once
+                _lastMonitorError = e.Message;
             }
         }
         if (list.Count == 0) throw error ?? new InvalidOperationException("no monitor");
         return list;
     }
+
+    private static string? _lastMonitorError;
 
     internal static byte[] Capture(Rectangle bounds, int maxWidth, int quality)
     {

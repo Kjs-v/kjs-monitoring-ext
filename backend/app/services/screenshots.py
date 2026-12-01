@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.runtime_config import get_runtime_config
@@ -72,6 +73,14 @@ async def store_screenshot(
     if not any(iv.contains(taken_at) for iv in intervals):
         return None
 
+    sent = select(Screenshot).where(
+        Screenshot.device_id == device.id,
+        Screenshot.taken_at == taken_at,
+        Screenshot.monitor.is_(None) if monitor is None else Screenshot.monitor == monitor,
+    )
+    if (known := await db.scalar(sent.limit(1))) is not None:
+        return known  # sent again: the answer to the first time got lost
+
     sid = uuid.uuid4()
     rel_dir = Path(taken_at.strftime("%Y/%m/%d")) / str(device.id)
     full_rel, thumb_rel = rel_dir / f"{sid}.webp.enc", rel_dir / f"{sid}.thumb.webp.enc"
@@ -94,7 +103,7 @@ async def store_screenshot(
         taken_at=taken_at,
         storage_path=full_rel.as_posix(),
         thumb_path=thumb_rel.as_posix(),
-        monitor_count=max(1, min(monitor_count, 16)),
+        monitor_count=max(1, monitor or 1, min(monitor_count, 16)),
         monitor=monitor,
         size_kb=max(1, full_len // 1024),
     )

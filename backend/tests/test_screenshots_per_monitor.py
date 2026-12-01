@@ -124,3 +124,39 @@ async def test_odd_settings_are_refused_and_the_old_config_stays(app_client, con
     except Exception:  # noqa: BLE001  (refused either way; what counts is the config in use)
         pass
     assert get_runtime_config().config == before
+
+
+async def test_a_day_whose_pictures_are_deleted_keeps_its_saved_number(app_client, db):
+    from app.models import DailySummary, Employee
+    from app.services.reports import build_daily_summary
+
+    _, dev, _ = await _setup(app_client)
+    emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == "EMP-1"))
+    tz = get_runtime_config().config.tz
+    old, recent = (now().astimezone(tz).date() - timedelta(days=d) for d in (20, 3))
+    for day in (old, recent):
+        row = await build_daily_summary(db, emp, day)
+        row.screenshot_count = 48
+    await db.commit()
+    assert (await build_daily_summary(db, emp, old)).screenshot_count == 48
+    assert (await build_daily_summary(db, emp, recent)).screenshot_count == 0  # pictures of 3 days ago are still there to count
+    assert await db.get(DailySummary, (emp.id, old.isoformat()))
+
+
+async def test_a_picture_sent_twice_is_stored_once(app_client, db):
+    _, dev, _ = await _setup(app_client)
+    at = ago(5)
+    first = await _shot(app_client, dev, at, monitor="2")
+    again = await _shot(app_client, dev, at, monitor="2")
+    assert again == first
+    await _shot(app_client, dev, at, monitor="1")
+    await _shot(app_client, dev, at)
+    await _shot(app_client, dev, at)
+    rows = (await db.scalars(select(Screenshot))).all()
+    assert sorted(str(r.monitor) for r in rows) == ["1", "2", "None"]
+
+
+async def test_never_screen_3_of_1(app_client, db):
+    _, dev, _ = await _setup(app_client)
+    await _shot(app_client, dev, ago(5), monitor="3", monitor_count="1")
+    assert (await db.scalar(select(Screenshot))).monitor_count == 3

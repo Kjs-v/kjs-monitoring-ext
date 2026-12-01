@@ -46,6 +46,33 @@ public class ShotPerMonitorTests
         }
     }
 
+    [Fact]
+    public void The_queue_keeps_whole_moments_not_pictures()
+    {
+        using var dir = new TempDir();
+        using var store = new LocalStore(Path.Combine(dir.Path, "a.db"), Path.Combine(dir.Path, "shots"));
+        for (var i = 0; i < LocalStore.MaxQueuedShots + 5; i++)
+            for (var m = 1; m <= 3; m++)
+                store.EnqueueShot(T.AddMinutes(10 * i), 3, [1], m);
+        Assert.Equal(3 * LocalStore.MaxQueuedShots, store.QueueLength());
+        Assert.Equal((T.AddMinutes(50), 1), (store.PeekShot()!.TakenAt, store.PeekShot()!.Monitor));
+        Assert.Equal(3 * LocalStore.MaxQueuedShots, Directory.GetFiles(Path.Combine(dir.Path, "shots")).Length);
+    }
+
+    [Fact]
+    public void One_moment_stays_one_moment_while_the_clock_correction_changes()
+    {
+        using var dir = new TempDir();
+        using var store = new LocalStore(Path.Combine(dir.Path, "a.db"), Path.Combine(dir.Path, "shots"));
+        var rt = new Monitor.Service.AgentRuntime(store, new Monitor.Service.Signals(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Monitor.Service.AgentRuntime>.Instance);
+        rt.UpdateClock(DateTimeOffset.UtcNow.AddMinutes(2));
+        var first = rt.ShotTime(T);
+        rt.UpdateClock(DateTimeOffset.UtcNow.AddMinutes(2).AddMilliseconds(400));
+        Assert.Equal(first, rt.ShotTime(T));
+        Assert.NotEqual(first, rt.ShotTime(T.AddMinutes(10)));
+    }
+
     private sealed class Capture : HttpMessageHandler
     {
         public string Body = "";

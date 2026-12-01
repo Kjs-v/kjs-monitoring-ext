@@ -96,7 +96,7 @@ export function EmployeeDay() {
           </div>
 
           {can.screenshots(role) && (
-            <Section title={`Screenshots (${shots.data?.screenshots.length ?? 0})`}>
+            <Section title={`Screenshots (${new Set(shots.data?.screenshots.map((s) => s.taken_at)).size})`}>
               {shots.error ? (
                 <ErrorBox error={shots.error} />
               ) : !shots.data ? (

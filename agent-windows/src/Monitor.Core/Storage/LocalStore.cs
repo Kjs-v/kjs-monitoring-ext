@@ -17,7 +17,7 @@ public sealed record QueuedLockReport(long Id, DateTimeOffset ClosedAt, DateTime
 public sealed class LocalStore : IDisposable
 {
     public const int MaxQueuedEvents = 200_000;
-    public const int MaxQueuedShots = 300;
+    public const int MaxQueuedShots = 300; // moments: each can be one picture per monitor
     public const int MaxQueuedOpenItems = 20_000;
 
     private readonly SqliteConnection _db;
@@ -209,11 +209,13 @@ public sealed class LocalStore : IDisposable
                                  ("$t", takenAt.ToUniversalTime().ToString("O")), ("$m", monitorCount), ("$p", path),
                                  ("$n", monitor is { } n ? n : DBNull.Value)))
                 cmd.ExecuteNonQuery();
-            using (var old = Cmd("SELECT id, path FROM shots ORDER BY id DESC LIMIT -1 OFFSET $max", ("$max", MaxQueuedShots)))
+            const string tooOld = "FROM shots WHERE taken_at NOT IN (SELECT taken_at FROM shots GROUP BY taken_at ORDER BY MAX(id) DESC LIMIT $max)";
+            using (var old = Cmd($"SELECT path {tooOld}", ("$max", MaxQueuedShots)))
             using (var r = old.ExecuteReader())
-                while (r.Read()) dropped.Add(r.GetString(1));
-            using (var del = Cmd("DELETE FROM shots WHERE id NOT IN (SELECT id FROM shots ORDER BY id DESC LIMIT $max)", ("$max", MaxQueuedShots)))
-                del.ExecuteNonQuery();
+                while (r.Read()) dropped.Add(r.GetString(0));
+            if (dropped.Count > 0)
+                using (var del = Cmd($"DELETE {tooOld}", ("$max", MaxQueuedShots)))
+                    del.ExecuteNonQuery();
         }
         foreach (var p in dropped) TryDelete(p);
     }

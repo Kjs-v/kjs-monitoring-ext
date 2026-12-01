@@ -189,7 +189,7 @@ public sealed class TrayHub : BackgroundService
                 byte[] bytes;
                 try { bytes = Convert.FromBase64String(msg.ImageBase64); }
                 catch (FormatException) { return; }
-                _store.EnqueueShot(_runtime.ToServerTime(takenAt), Math.Clamp(msg.MonitorCount ?? 1, 1, 16), bytes,
+                _store.EnqueueShot(_runtime.ShotTime(takenAt), Math.Clamp(msg.MonitorCount ?? 1, 1, 16), bytes,
                     msg.Monitor is >= 1 and <= 16 ? msg.Monitor : null);
                 _signals.Upload.Set();
                 break;

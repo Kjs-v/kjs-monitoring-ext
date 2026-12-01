@@ -27,7 +27,7 @@ export function Screenshots({ shots }: { shots: Shot[] }) {
           <button key={s.id} className="group text-left" onClick={() => setOpen(i)}>
             <img
               src={s.thumb_url}
-              alt={`Screenshot at ${time(s.taken_at)}`}
+              alt={`Screenshot at ${time(s.taken_at)}${s.monitor_count > 1 ? `, ${screenName(s)}` : ""}`}
               loading="lazy"
               className="aspect-video w-full rounded-md border border-slate-200 bg-slate-100 object-cover group-hover:ring-2 group-hover:ring-blue-400"
             />

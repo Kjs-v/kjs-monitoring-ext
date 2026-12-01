@@ -47,7 +47,7 @@ Explicitly **not** collected: keystrokes, passwords, webcam, microphone, page co
 │                               ▼                                             ▼         │
 │                ┌───────────────────────────┐          ┌──────────────────────────┐    │
 │                │ /data/screenshots (AES-GCM│          │ Scheduler process        │    │
-│                │ encrypted, 30-day delete) │          │ CRM poll, summaries,     │    │
+│                │ encrypted, 15-day delete) │          │ CRM poll, summaries,     │    │
 │                └───────────────────────────┘          │ retention, offline alerts│    │
 │   config/monitoring.yaml ── watched by API + scheduler, changes pushed to laptops     │
 │                                                       └──────────────────────────┘    │
@@ -353,7 +353,7 @@ Interactive docs (dev/staging): `http://<server>/api/docs`.
 | GET | `/api/agent/state` | `{state, lock_event_id, lock_status, config, config_version, server_time}` |
 | POST | `/api/agent/heartbeat` | `{agent_version, tray_alive, queue_len}` → `{server_time, state, config_version}` |
 | POST | `/api/agent/events` | `{events: [{source: app\|web, started_at, ended_at, app_name, window_title, domain, is_idle}]}` |
-| POST | `/api/agent/screenshots` | multipart: `taken_at`, `monitor_count`, `file` |
+| POST | `/api/agent/screenshots` | multipart: `taken_at`, `monitor_count`, `monitor` (1-16, only with `screenshot_per_monitor`), `file`. Sent again: stored once |
 | POST | `/api/agent/open-items` | `{items: [{kind: window\|tab\|program, item, app_name, title, domain, url, system, sound_sec, started_at, ended_at}]}`, max 2000. One row per item and working period; sent again while open, only its end moves forward |
 | POST | `/api/agent/lock-events` | `{closed_at, reopened_at}` → `{action, lock_event_id, working_gap_min, reason, message?, reasons?}` |
 | POST | `/api/agent/unlock-requests` | `{lock_event_id, reason_code, reason_text}` |
@@ -450,7 +450,7 @@ All under `/api/admin`. Managers only see and decide for their own team.
 | Requests | ~20 screenshot uploads/min, ~100 event batches/min, ~100 heartbeats/min, 2 CRM polls/min |
 | WebSockets | 200 concurrent |
 | RAM | Postgres 2 GB · API 1 GB · scheduler 0.2 GB · Redis 0.25 GB · OS 1 GB → ~3 GB spare |
-| Disk | OS/Docker/logs 15 GB · screenshots 30 days ~43 GB · DB year 1 ~10 GB → ~32 GB free |
+| Disk | OS/Docker/logs 15 GB · screenshots 15 days ~22 GB per monitor (with `screenshot_per_monitor`; uploads and their CPU grow the same way) · DB year 1 ~10 GB → ~32 GB free |
 | Bandwidth | ~1.5 GB/day upload |
 
 ---
