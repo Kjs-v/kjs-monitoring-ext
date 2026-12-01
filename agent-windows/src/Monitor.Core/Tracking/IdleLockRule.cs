@@ -1,17 +1,24 @@
 namespace Monitor.Core.Tracking;
 
 /// <summary>
-/// No mouse or keyboard input for lock.idle_lock_min of working time. Time before tracking started (off duty, a
-/// break, the lock screen) never counts: ending a break or an approved unlock starts a fresh count.
+/// No mouse or keyboard input for lock.idle_lock_min while counting is on (AgentRuntime.IdleLockOn). Time before
+/// that (a lock screen; off duty and breaks without idle_lock_always) never counts, and neither does sleep: an
+/// approved unlock, ending a break and waking up start a fresh count.
 /// </summary>
 public sealed class IdleLockRule
 {
+    /// <summary>Longer than this between two checks (or a clock set back): the laptop slept.</summary>
+    private static readonly TimeSpan MaxPause = TimeSpan.FromSeconds(90);
+
     private DateTimeOffset? _countFrom;
+    private DateTimeOffset _lastCheck;
 
     /// <returns>When the idle time began, if the laptop must be locked now; otherwise null.</returns>
-    public DateTimeOffset? Check(DateTimeOffset now, bool tracking, TimeSpan idle, LockConfig cfg)
+    public DateTimeOffset? Check(DateTimeOffset now, bool counting, TimeSpan idle, LockConfig cfg)
     {
-        if (!tracking || !cfg.Enabled || cfg.IdleLockMin <= 0)
+        if (now - _lastCheck > MaxPause || now < _lastCheck) _countFrom = null;
+        _lastCheck = now;
+        if (!counting || !cfg.Enabled || cfg.IdleLockMin <= 0)
         {
             _countFrom = null;
             return null;
@@ -20,6 +27,12 @@ public sealed class IdleLockRule
         var since = now - idle > _countFrom ? now - idle : _countFrom.Value;
         return now - since >= TimeSpan.FromMinutes(cfg.IdleLockMin) ? since : null;
     }
+
+    /// <summary>Input is per Windows user. Someone switched away is always idle and must not lock the one working (at
+    /// the screen or over remote desktop), but switching to the sign-in screen must not stop the count: a sign-in
+    /// screen is "connected", only a signed-in user in front of it is "active" (0).</summary>
+    public static bool SessionCounts(uint own, IEnumerable<(uint Id, int State)> sessions) =>
+        !sessions.Any(s => s.Id != own && s.State == 0);
 
     /// <summary>The service was told. If the server answers "no lock", count again from here.</summary>
     public void Reported(DateTimeOffset now) => _countFrom = now;

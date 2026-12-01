@@ -17,7 +17,7 @@ public static class PipeTypes
     public const string Ping = "ping";
 
     // service -> client
-    public const string Status = "status";          // state, tracking, config, lock_screen
+    public const string Status = "status";          // state, tracking, idle_lock, config, lock_screen
 }
 
 public static class LockPhases
@@ -55,6 +55,8 @@ public sealed class PipeMessage
     // status
     public string? State { get; set; }
     public bool? Tracking { get; set; }
+    /// <summary>Count idle time now (see AgentRuntime.IdleLockOn).</summary>
+    public bool? IdleLock { get; set; }
     public AgentConfig? Config { get; set; }
     public LockScreenInfo? LockScreen { get; set; }
 

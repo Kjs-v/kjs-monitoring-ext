@@ -31,7 +31,10 @@ export function layout(events: TimelineEvent[], locks: TimelineLock[], start: nu
     const kind: SegmentKind = ev.is_idle ? "idle" : (ev.category ?? "neutral");
     push(kind, Date.parse(ev.started_at), Date.parse(ev.ended_at), ev.is_idle ? "Idle" : (ev.app_name ?? "unknown"));
   }
-  for (const l of locks) push("locked", Date.parse(l.closed_at), Date.parse(l.reopened_at), `Closed or idle ${Math.round(l.working_gap_min)} min`);
+  for (const l of locks) {
+    const [from, to] = [Date.parse(l.closed_at), Date.parse(l.reopened_at)];
+    push("locked", from, to, `Closed or idle ${Math.round((to - from) / 60_000)} min`); // off duty too: not only working minutes
+  }
   return out.sort((a, b) => a.start - b.start);
 }
 

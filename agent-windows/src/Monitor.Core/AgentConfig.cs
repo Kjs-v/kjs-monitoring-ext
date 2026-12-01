@@ -43,7 +43,9 @@ public sealed class LockConfig
     public int ThresholdMin { get; set; } = 20;
     /// <summary>Lock (admin approval) after this many working minutes without input (0 = off).</summary>
     public int IdleLockMin { get; set; }
-    public string IdleMessage { get; set; } = "This laptop was not used for too long during working time.";
+    /// <summary>Idle time locks in every state, not only while working.</summary>
+    public bool IdleLockAlways { get; set; }
+    public string IdleMessage { get; set; } = "This laptop was not used for too long.";
     public List<string> Reasons { get; set; } = ["meeting", "client_visit", "power_cut", "system_issue", "other"];
     public string Message { get; set; } = "This laptop was closed for more than 20 minutes during working time.";
 }

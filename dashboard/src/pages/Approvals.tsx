@@ -14,7 +14,7 @@ export function Approvals() {
 
   return (
     <div>
-      <PageHeader title="Unlock requests" subtitle="Laptops locked after being closed during working time. Approving unlocks the laptop within seconds." />
+      <PageHeader title="Unlock requests" subtitle="Laptops locked after being closed or not used for too long. Approving unlocks the laptop within seconds." />
       <div className="mb-4 flex gap-1">
         {(["pending", "approved", "rejected"] as Tab[]).map((t) => (
           <button key={t} className={t === tab ? "btn-primary" : "btn-secondary"} onClick={() => setTab(t)}>
@@ -40,7 +40,8 @@ export function Approvals() {
                 {r.escalated && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800">escalated</span>}
               </div>
               <div className="text-sm text-slate-700">
-                Laptop closed or idle {time(r.closed_at)} – {time(r.reopened_at)} ·{" "}
+                Laptop closed or idle {time(r.closed_at)} – {time(r.reopened_at)} (
+                {minutes((Date.parse(r.reopened_at) - Date.parse(r.closed_at)) / 60_000)}) ·{" "}
                 <span className="font-medium">{minutes(r.working_gap_min)} of working time</span>
               </div>
               <div className="text-sm">
