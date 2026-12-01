@@ -420,3 +420,57 @@ async def test_a_browser_the_extension_cannot_name_is_never_silent(app_client, m
     await _window(app_client, dev)
     await _front(app_client, dev, "brave.exe", 29)
     assert await _silent(db) == []
+
+
+@pytest.mark.parametrize("title, want", [
+    ("app.example.com/reset?token=SECRET", "app.example.com/reset"),
+    ("https://app.example.com/reset?token=SECRET - Google Chrome", "https://app.example.com/reset - Google Chrome"),
+    ("app.example.com/#access_token=SECRET", "app.example.com/"),
+    ("example.com?key=SECRET", "example.com"),
+    ("localhost:3000/x?token=SECRET", "localhost:3000/x"),
+    ("192.168.1.5:8080/a?t=SECRET - Edge", "192.168.1.5:8080/a - Edge"),
+    ("view-source:https://a.com/x?t=SECRET", "view-source:https://a.com/x"),
+    ("Is it lunch? Yes #1", "Is it lunch? Yes #1"),
+    ("C# guide: why? | Docs", "C# guide: why? | Docs"),
+    ("report.pdf", "report.pdf"),
+])  # fmt: skip
+async def test_a_title_that_is_an_address_never_keeps_what_comes_after_the_question_mark(
+    app_client, monkeypatch, db, title, want
+):
+    _, dev, _ = await _setup(app_client, monkeypatch)
+    await _send(app_client, dev, _tab(title=title), {**_tab(item="5", title=title, domain=None), "kind": "window"})
+    assert [r.title for r in await _rows(db)] == [want, want]
+    e = {
+        "source": "web",
+        "domain": "a.com",
+        "window_title": title,
+        "started_at": ago(9).isoformat(),
+        "ended_at": ago(5).isoformat(),
+    }
+    await app_client.post("/api/agent/events", headers=dev, json={"events": [e]})
+    assert (await db.scalar(select(ActivityEvent))).window_title == want
+
+
+async def test_a_title_made_to_be_slow_is_not(app_client, monkeypatch, db):
+    import time
+
+    _, dev, _ = await _setup(app_client, monkeypatch)
+    evil = ["a." * 5000 + "?", "a-" * 5000 + "#", "a.a/" * 3000 + "?", "1." * 4999 + "!?#"]
+    started = time.perf_counter()
+    await _send(app_client, dev, *[_tab(item=str(i), title=evil[i % 4]) for i in range(400)])
+    assert time.perf_counter() - started < 10
+
+
+async def test_devices_are_locked_in_one_order(app_client, monkeypatch, db):
+    from app.services import crm_sync
+
+    await _setup(app_client, monkeypatch)
+    seen = []
+
+    async def spy(db_, employee, start, end):
+        seen.append(employee.id)
+        return 0
+
+    monkeypatch.setattr(crm_sync, "purge_outside_working", spy)
+    await crm_sync._after_apply(db, {3: ago(5), 1: ago(5), 2: ago(5)})
+    assert seen == [1, 2, 3]

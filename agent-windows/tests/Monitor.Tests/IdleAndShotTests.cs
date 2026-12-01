@@ -15,24 +15,34 @@ public class IdleLockRuleTests
     private static readonly DateTimeOffset T = new(2026, 12, 1, 4, 0, 0, TimeSpan.Zero);
     private static TimeSpan Min(double m) => TimeSpan.FromMinutes(m);
 
+    /// <summary>Checks every 5 s, as the tray does; only the last check may answer.</summary>
+    private static DateTimeOffset? Run(IdleLockRule r, double from, double to, Func<double, double> idleMin)
+    {
+        DateTimeOffset? last = null;
+        var steps = (int)Math.Round((to - from) * 12);
+        for (var i = 0; i <= steps; i++)
+        {
+            var m = from + i / 12.0;
+            last = r.Check(T.AddSeconds(Math.Round(m * 60)), true, TimeSpan.FromSeconds(Math.Round(idleMin(m) * 60)), Cfg);
+            if (i < steps) Assert.Null(last);
+        }
+        return last;
+    }
+
     [Fact]
     public void Locks_after_15_minutes_without_input()
     {
         var r = new IdleLockRule();
-        Assert.Null(r.Check(T, true, Min(0), Cfg));
-        Assert.Null(r.Check(T.AddMinutes(14.9), true, Min(14.9), Cfg));
-        Assert.Equal(T, r.Check(T.AddMinutes(15), true, Min(15), Cfg));
+        Assert.Equal(T, Run(r, 0, 15, m => m));
         r.Reported(T.AddMinutes(15));
-        Assert.Null(r.Check(T.AddMinutes(16), true, Min(16), Cfg));
+        Assert.Null(Run(r, 15 + 1 / 12.0, 16, m => m));
     }
 
     [Fact]
     public void Input_starts_the_count_again()
     {
         var r = new IdleLockRule();
-        r.Check(T, true, Min(0), Cfg);
-        Assert.Null(r.Check(T.AddMinutes(20), true, Min(6), Cfg));
-        Assert.Equal(T.AddMinutes(14), r.Check(T.AddMinutes(29), true, Min(15), Cfg));
+        Assert.Equal(T.AddMinutes(14), Run(r, 0, 29, m => m < 14 ? m : m - 14));
     }
 
     [Fact]
@@ -40,9 +50,7 @@ public class IdleLockRuleTests
     {
         var r = new IdleLockRule();
         r.Check(T, false, Min(600), Cfg);
-        Assert.Null(r.Check(T.AddMinutes(1), true, Min(601), Cfg));
-        Assert.Null(r.Check(T.AddMinutes(15), true, Min(615), Cfg));
-        Assert.Equal(T.AddMinutes(1), r.Check(T.AddMinutes(16), true, Min(616), Cfg));
+        Assert.Equal(T.AddMinutes(1), Run(r, 1, 16, m => 600 + m));
     }
 
     [Fact]

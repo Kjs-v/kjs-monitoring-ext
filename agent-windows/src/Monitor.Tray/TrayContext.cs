@@ -20,6 +20,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly Lock _gate = new();
 
     private bool _tracking;
+    private bool _idleLock;
     private AgentConfig _config = new();
     private string _state = DeviceStates.OffDuty;
     private PipeMessage? _pendingLid;
@@ -39,7 +40,7 @@ internal sealed class TrayContext : ApplicationContext
         _sampler = new ActivitySampler(_pipe, Status);
         _capture = new ScreenCapture(_pipe, Status);
         _openApps = new OpenAppsSampler(_pipe, Status);
-        _idle = new IdleWatcher(_pipe, Status);
+        _idle = new IdleWatcher(_pipe, IdleStatus);
 
         _pipe.MessageReceived += msg => { if (msg.Type == PipeTypes.Status) _ui.BeginInvoke(() => ApplyStatus(msg)); };
         _pipe.ConnectionChanged += connected => _ui.BeginInvoke(() => OnConnection(connected));
@@ -53,11 +54,17 @@ internal sealed class TrayContext : ApplicationContext
         lock (_gate) return (_tracking, _config);
     }
 
+    private (bool, AgentConfig) IdleStatus()
+    {
+        lock (_gate) return (_idleLock, _config);
+    }
+
     private void ApplyStatus(PipeMessage m)
     {
         lock (_gate)
         {
             _tracking = m.Tracking == true;
+            _idleLock = m.IdleLock == true;
             if (m.Config is not null) _config = m.Config;
             _state = m.State ?? DeviceStates.OffDuty;
         }
@@ -77,7 +84,7 @@ internal sealed class TrayContext : ApplicationContext
         TrayLog.Info(connected ? "Connected to the service" : "Connection to the service lost");
         if (!connected)
         {
-            // Service restarting: stop collecting, but keep any lock screen up.
+            // Service restarting: stop collecting, but keep any lock screen up and keep counting idle time.
             lock (_gate) _tracking = false;
             SetIcon(_lock.Showing ? "locked" : "connecting", "Monitor agent – service not reachable");
             return;

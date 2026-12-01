@@ -50,6 +50,7 @@ lock:
   enabled: true
   threshold_min: 20              # closed/asleep/off for more than N working minutes -> lock
   idle_lock_min: 15              # no mouse/keyboard for N working minutes -> lock until an admin approves (0 = off)
+  idle_lock_always: false        # true = also on breaks, off duty and without the CRM; check-out never unlocks then
   escalate_after_min: 10         # no admin decision -> notify backup approver
   release_on_punch_out: false    # only an admin unlocks; true = checking out in the CRM releases a lock
   lock_when_crm_unreachable: false   # if CRM can't be checked, skip the lock
@@ -60,7 +61,7 @@ lock:
     - system_issue
     - other
   message: "This laptop was closed for more than {threshold} minutes during working time. Ask your admin to approve the unlock."
-  idle_message: "No mouse or keyboard use for {threshold} minutes during working time. Ask your admin to approve the unlock."
+  idle_message: "No mouse or keyboard use for {threshold} minutes. Ask your admin to approve the unlock."
 
 crm:
   poll_seconds: 30               # attendance polling interval

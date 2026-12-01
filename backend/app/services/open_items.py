@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import upsert_insert, utcnow
 from app.core.runtime_config import get_runtime_config
 from app.models import Device, Employee, OpenItem
-from app.services.activity import clean_link
+from app.services.activity import clean_link, clean_title
 from app.services.alerts import raise_alert
 from app.services.attendance import working_intervals
 
@@ -70,13 +70,13 @@ async def ingest_open_items(db: AsyncSession, device: Device, items: list[Incomi
         return 0
     # A break that is applied at this moment (purge_outside_working) comes first or after, never in between: it would
     # cut these items and this upload, still without the break, would make them longer again.
-    await db.execute(select(Device.id).where(Device.id == device.id).with_for_update())
+    await db.execute(select(Device.id).where(Device.id == device.id).with_for_update(key_share=True))
     intervals = await working_intervals(db, emp, min(i.started_at for i in valid), max(i.ended_at for i in valid))
     blocked = {b.lower() for b in t.other_browsers}
     rows: dict[tuple, dict] = {}
     others: set[str] = set()
     for i in valid:
-        app, title, domain = _text(i.app_name, 200), _text(i.title, 500), _text((i.domain or "").lower(), 255)
+        app, title, domain = _text(i.app_name, 200), _text(clean_title(i.title, 500), 500), _text((i.domain or "").lower(), 255)
         url = clean_link(_text(i.url, 4000)) if i.kind == "tab" and t.record_links else None
         identity = "\x1f".join(x or "" for x in (i.kind, _text(i.item, 200), app, title, domain, url))
         key = hashlib.sha256(identity.encode("utf-8")).hexdigest()

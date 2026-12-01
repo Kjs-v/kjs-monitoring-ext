@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using Monitor.Core.Tracking;
 
 namespace Monitor.Tray;
 
@@ -49,6 +50,42 @@ internal static class Native
     [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? name);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SessionInfo
+    {
+        public uint Id;
+        public IntPtr WinStation;
+        public int State;
+    }
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSEnumerateSessions(IntPtr server, int reserved, int version, out IntPtr buffer, out int count);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr memory);
+
+    private static readonly uint OwnSession = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+
+    private static List<(uint Id, int State)> Sessions()
+    {
+        var list = new List<(uint, int)>();
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out var buffer, out var count)) return list;
+        try
+        {
+            var size = Marshal.SizeOf<SessionInfo>();
+            for (var i = 0; i < count; i++)
+            {
+                var s = Marshal.PtrToStructure<SessionInfo>(buffer + i * size);
+                list.Add((s.Id, s.State));
+            }
+        }
+        finally
+        {
+            WTSFreeMemory(buffer);
+        }
+        return list;
+    }
+
+    /// <summary>Does the idle time of this Windows user count? See <see cref="IdleLockRule.SessionCounts"/>.</summary>
+    public static bool SessionCounts() => IdleLockRule.SessionCounts(OwnSession, Sessions());
 
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
@@ -73,14 +110,20 @@ internal static class Native
             var type = Type.GetTypeFromCLSID(new Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a"));
             return type is null ? null : Activator.CreateInstance(type) as IVirtualDesktopManager;
         }
-        catch (COMException) { return null; }
+        catch (Exception) { return null; } // whatever is wrong with that Windows: the tray must go on
     });
 
     /// <summary>A hidden store app is on no desktop, or on the one in front; only a real window is on another one.</summary>
-    private static bool OnAnotherDesktop(IntPtr hwnd) =>
-        Desktops.Value is { } d
-        && d.IsWindowOnCurrentVirtualDesktop(hwnd, out var current) == 0 && !current
-        && d.GetWindowDesktopId(hwnd, out var id) == 0 && id != Guid.Empty;
+    private static bool OnAnotherDesktop(IntPtr hwnd)
+    {
+        try
+        {
+            return Desktops.Value is { } d
+                && d.IsWindowOnCurrentVirtualDesktop(hwnd, out var current) == 0 && !current
+                && d.GetWindowDesktopId(hwnd, out var id) == 0 && id != Guid.Empty;
+        }
+        catch (Exception) { return false; } // never through the Windows call that asks (EnumWindows): that would end the tray
+    }
 
     private const uint GW_OWNER = 4;
 

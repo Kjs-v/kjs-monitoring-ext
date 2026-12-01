@@ -224,7 +224,9 @@ The **server** owns the state. The agent caches the last state and obeys it.
 | `LOCKED` | no | no | — | red "Locked" |
 
 - A **break never unlocks** a locked laptop (otherwise: start break → unlocked → end break).
-- **Punch-out releases** a lock only when `lock.release_on_punch_out: true` (shipped: `false`, only an admin unlocks).
+- **Punch-out releases** a lock only when `lock.release_on_punch_out: true` (shipped: `false`, only an admin unlocks) and `lock.idle_lock_always` is off.
+- **`lock.idle_lock_always: true`**: no mouse or keyboard for `lock.idle_lock_min` locks in `OFF_DUTY`, `BREAK` and `WORKING`, whether or not the CRM answers. Only the working part of the idle time is saved as `working_gap_min`. Sleep never counts (closed laptops have the rule above). Still off: `lock.enabled: false`, `idle_lock_min: 0`, a removed or not enrolled laptop.
+- A **removed laptop** is never left locked: when its token is refused (401) it drops the lock screen.
 - `OFFLINE` is not a state; it is derived from a missing heartbeat (`alerts.offline_after_min`).
 
 ---
@@ -532,5 +534,5 @@ monitering/
 | D17 | Screenshots sent as **JPEG**, stored as WebP by the server | No extra imaging library on the laptop; the server already re-encodes, thumbnails and encrypts |
 | D18 | **PowerShell installer** first, MSI later | Works with Intune / GPO scripts / RMM today; check WiX licensing (Open Source Maintenance Fee for v6+) before adding an MSI |
 | D19 | Lock screen shown **immediately** if the laptop was closed while WORKING; removed if the server answers "no lock" | Works offline (no network on reopen) and never needs an offline unlock |
-| D21 | Idle lock (`lock.idle_lock_min`) uses the same lock and admin approval as a closed laptop | Company decision (1 Dec 2026) |
+| D21 | Idle lock (`lock.idle_lock_min`) uses the same lock and admin approval as a closed laptop. With `lock.idle_lock_always` it ignores breaks, attendance and the CRM (so D15 does not apply to it) | Company decision (1 Dec 2026) |
 | D20 | Gap detection by persisted `last_alive` + wall-clock jumps + lid events (not only power events) | Catches shutdown, sleep, hibernate and lid-closed-but-awake with one rule |

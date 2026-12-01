@@ -83,12 +83,15 @@ public sealed class ConnectionWorker(
         if (!haveNewEnrollToken)
         {
             log.LogError("Not enrolled and no enroll_token in {File}", AgentPaths.SettingsFile);
+            runtime.SetRevoked(true); // no token (lost, unreadable): nobody could approve an unlock
             return false;
         }
         try
         {
             var reg = await api.RegisterAsync(settings.EnrollToken!, Environment.MachineName, ct);
-            tokens.Save(reg.DeviceToken);
+            tokens.Save(reg.DeviceToken); // first: the enroll token works only once
+            try { runtime.StartNewEnrollment(); }
+            catch (Microsoft.Data.Sqlite.SqliteException e) { log.LogError(e, "Old queue not cleared"); }
             api.Token = reg.DeviceToken;
             settings.EnrollToken = null;
             settings.Save();
@@ -100,6 +103,7 @@ public sealed class ConnectionWorker(
         catch (ApiException e) when (!e.IsRetryable)
         {
             log.LogError("Enrollment rejected: {Message}", e.Message);
+            if (api.Token is null) runtime.SetRevoked(true);
             return false;
         }
     }
