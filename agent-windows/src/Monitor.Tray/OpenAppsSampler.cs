@@ -59,8 +59,13 @@ internal sealed class OpenAppsSampler : IDisposable
         }
     }
 
-    private List<SeenItem> Windows() => Native.AppWindows()
-        .Select(w => new SeenItem("window", $"{w.Pid}:{w.Handle:x}", Name(w.Pid), w.Title)).ToList();
+    private List<SeenItem> Windows()
+    {
+        var windows = Native.AppWindows();
+        var pids = windows.Select(w => w.Pid).ToHashSet();
+        foreach (var gone in _names.Keys.Where(p => !pids.Contains(p)).ToList()) _names.Remove(gone); // Windows uses ids again
+        return windows.Select(w => new SeenItem("window", $"{w.Pid}:{w.Handle:x}", Name(w.Pid), w.Title)).ToList();
+    }
 
     private string Name(uint pid)
     {
@@ -71,7 +76,6 @@ internal sealed class OpenAppsSampler : IDisposable
             name = p.ProcessName.ToLowerInvariant() + ".exe";
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return "unknown"; }
-        if (_names.Count > 500) _names.Clear(); // Windows uses process ids again
         return _names[pid] = name;
     }
 

@@ -382,3 +382,41 @@ async def test_tabs_of_another_browser_never_hide_a_silent_one(app_client, monke
     assert await _silent(db) == [["msedge.exe"]]  # still silent: chrome does not clear it
     await _send(app_client, dev, _tab(item="8", start=3, end=0, app_name="msedge.exe"))
     assert await _silent(db) == []
+
+
+async def _window(client, dev, start=40):
+    await _send(client, dev, {**_tab(item="5", domain=None, start=start), "kind": "window", "ended_at": now().isoformat()})
+
+
+async def _front(client, dev, app, start, end=0):
+    e = {"source": "app", "app_name": app, "started_at": ago(start).isoformat(), "ended_at": ago(end).isoformat()}
+    r = await client.post("/api/agent/events", headers=dev, json={"events": [e]})
+    assert r.json()["stored"] == 1, r.text
+
+
+async def test_no_alert_just_after_the_feature_is_switched_on(app_client, monkeypatch, db):
+    _, dev, _ = await _setup(app_client, monkeypatch)
+    await _front(app_client, dev, "chrome.exe", 29)
+    await _window(app_client, dev, start=1)  # windows are known for a minute only
+    assert await _silent(db) == []
+
+
+async def test_a_second_silent_browser_is_added_and_one_not_used_any_more_is_dropped(app_client, monkeypatch, db):
+    _, dev, _ = await _setup(app_client, monkeypatch)
+    await _window(app_client, dev)
+    await _front(app_client, dev, "msedge.exe", 29, 10)
+    assert await _silent(db) == [["msedge.exe"]]
+    await _front(app_client, dev, "chrome.exe", 28, 5)
+    assert await _silent(db) == [["chrome.exe", "msedge.exe"]]
+    for e in (await db.scalars(select(ActivityEvent).where(ActivityEvent.app_name == "msedge.exe"))).all():
+        await db.delete(e)
+    await db.commit()
+    assert await _silent(db) == [["chrome.exe"]]
+    assert len((await db.scalars(select(Alert).where(Alert.type == "extension.silent"))).all()) == 1
+
+
+async def test_a_browser_the_extension_cannot_name_is_never_silent(app_client, monkeypatch, db):
+    _, dev, _ = await _setup(app_client, monkeypatch, browser_processes=["chrome.exe", "msedge.exe", "brave.exe"])
+    await _window(app_client, dev)
+    await _front(app_client, dev, "brave.exe", 29)
+    assert await _silent(db) == []

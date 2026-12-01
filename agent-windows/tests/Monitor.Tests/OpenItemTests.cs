@@ -86,9 +86,29 @@ public class OpenItemTrackerTests
             if (i % 30 == 29 || i == 499) items.AddRange(t.Take()); // uploads in between must not start the limit again
         }
         var rows = items.Select(i => (i.Item, i.Title, i.StartedAt)).Distinct().Count();
-        Assert.True(rows <= OpenItemTracker.MaxTitlesPerHour + 1, $"{rows} rows");
+        Assert.True(rows <= OpenItemTracker.MaxTitlesPerHour + 2, // and one "(changing title)", and the calm window
+             $"{rows} rows");
         Assert.Equal(T.AddSeconds(998), items.Where(i => i.Item == "1").Max(i => i.EndedAt)); // still known to be open
         Assert.Contains(items, i => i.Item == "2" && i.StartedAt == T && i.EndedAt == T.AddSeconds(998));
+    }
+
+    [Fact]
+    public void Switching_between_the_same_two_titles_all_hour_never_hides_a_third()
+    {
+        var t = new OpenItemTracker();
+        for (var i = 0; i < 1000; i++) t.Update(T.AddSeconds(2 * i), [Win("1", i % 2 == 0 ? "A" : "B")]);
+        t.Update(T.AddSeconds(2002), [Win("1", "C")]);
+        t.Update(T.AddSeconds(2004), [Win("1", "C")]);
+        Assert.Contains(t.Take(), x => x.Title == "C");
+    }
+
+    [Fact]
+    public void Beyond_the_limit_no_wrong_title_is_recorded()
+    {
+        var t = new OpenItemTracker();
+        for (var i = 0; i < 300; i++) t.Update(T.AddSeconds(2 * i), [Win("1", $"{i}")]);
+        var last = t.Take().MaxBy(x => x.EndedAt)!;
+        Assert.Equal((OpenItemTracker.ChangingTitle, T.AddSeconds(598)), (last.Title, last.EndedAt));
     }
 
     [Fact]
@@ -256,18 +276,57 @@ public class OpenItemQueueTests
         Assert.Equal(start, Assert.Single(store.PeekOpenItems(10)).Item.StartedAt);
     }
 
+    private static OpenItemDto Now(string item, DateTimeOffset start, DateTimeOffset end) => new()
+    { Kind = "window", Item = item, AppName = "a.exe", StartedAt = start, EndedAt = end };
+
     [Fact]
-    public void A_clock_found_to_be_wrong_later_is_corrected_for_items_already_open()
+    public void A_clock_found_to_be_wrong_later_is_corrected_for_items_still_open()
     {
         using var dir = new TempDir();
         using var store = Store(dir);
         var rt = new AgentRuntime(store, new Signals(), NullLogger<AgentRuntime>.Instance);
         var queue = new OpenItemQueue(rt, store);
-        queue.Add([Item("1", 10)]); // started offline: nothing known about the clock yet
-        rt.UpdateClock(DateTimeOffset.UtcNow.AddMinutes(-10)); // the laptop is 10 min fast
-        queue.Add([Item("1", 20)]);
+        var now = DateTimeOffset.UtcNow;
+        queue.Add([Now("1", now.AddMinutes(-1), now)]); // started offline: nothing known about the clock yet
+        rt.UpdateClock(now.AddMinutes(-10)); // the laptop is 10 min fast
+        queue.Add([Now("1", now.AddMinutes(-1), now)]);
         var newest = store.PeekOpenItems(10)[^1].Item;
-        Assert.True((newest.EndedAt - T).TotalMinutes is > -9.9 and < -9.4, $"{newest.EndedAt}"); // not 10 min in the future
+        Assert.True((newest.EndedAt - now).TotalMinutes is > -10.1 and < -9.9, $"{newest.EndedAt - now}");
+    }
+
+    [Fact]
+    public void What_closed_before_the_clock_was_put_right_keeps_its_place()
+    {
+        using var dir = new TempDir();
+        using var store = Store(dir);
+        var rt = new AgentRuntime(store, new Signals(), NullLogger<AgentRuntime>.Instance);
+        var queue = new OpenItemQueue(rt, store);
+        var now = DateTimeOffset.UtcNow;
+        rt.UpdateClock(now.AddMinutes(10)); // 10 min slow
+        var (start, end) = (now.AddMinutes(-20), now.AddMinutes(-10)); // local times before Windows moved the clock 10 min on
+        queue.Add([Now("1", start, end.AddMinutes(-1))]);
+        var first = Assert.Single(store.PeekOpenItems(10)).Item.StartedAt;
+        rt.UpdateClock(now); // put right
+        queue.Add([Now("1", start, end)]);
+        var one = Assert.Single(store.PeekOpenItems(10)).Item;
+        Assert.Equal((first, first + (end - start)), (one.StartedAt, one.EndedAt));
+    }
+
+    [Fact]
+    public void A_clock_half_a_minute_off_never_makes_new_items_again_and_again()
+    {
+        using var dir = new TempDir();
+        using var store = Store(dir);
+        var rt = new AgentRuntime(store, new Signals(), NullLogger<AgentRuntime>.Instance);
+        var queue = new OpenItemQueue(rt, store);
+        var start = DateTimeOffset.UtcNow.AddMinutes(-1);
+        for (var i = 0; i < 20; i++)
+        {
+            var now = DateTimeOffset.UtcNow;
+            rt.UpdateClock(now.AddSeconds(i % 2 == 0 ? 29.5 : 31));
+            queue.Add([Now("1", start, now)]);
+        }
+        Assert.Single(store.PeekOpenItems(100));
     }
 
     [Fact]

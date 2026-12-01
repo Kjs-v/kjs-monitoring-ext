@@ -127,9 +127,29 @@ describe("OpenTabs", () => {
       t.update([tab(1, "https://a.com", `${i} left`), tab(2, "https://b.com", "calm")], sec(i));
       if (i % 60 === 59 || i === 499) got.push(...t.take()); // uploads in between must not start the limit again
     }
-    expect(new Set(got.map((i) => `${i.item} ${i.title} ${i.started_at}`)).size).toBeLessThanOrEqual(31);
+    expect(new Set(got.map((i) => `${i.item} ${i.title} ${i.started_at}`)).size).toBeLessThanOrEqual(32); // 30 titles, one "(changing title)", the calm tab
     expect(got.some((i) => i.item === "1" && i.ended_at === iso(499))).toBe(true);
     expect(got.filter((i) => i.item === "2").at(-1)).toMatchObject({ started_at: iso(0), ended_at: iso(499) });
+  });
+
+  it("beyond the limit no wrong title or page is recorded", () => {
+    const t = on();
+    t.setLinks(true);
+    for (let i = 0; i < 40; i++) t.update([tab(1, "https://a.com/timer", `${i}`)], sec(i));
+    t.update([tab(1, "https://a.com/report", "Report")], sec(50));
+    t.update([tab(1, "https://a.com/timer", "99")], sec(60));
+    t.update([tab(1, "https://a.com/timer", "100")], sec(70));
+    const got = t.take().sort((a, b) => a.started_at.localeCompare(b.started_at));
+    expect(got.at(-1)).toMatchObject({ title: "(changing title)", url: "https://a.com/timer", started_at: iso(60), ended_at: iso(70) });
+    expect(got.find((i) => i.title === "Report")).toMatchObject({ started_at: iso(50), ended_at: iso(60) });
+  });
+
+  it("two titles in turn use up nothing", () => {
+    const t = on();
+    for (let i = 0; i < 500; i++) t.update([tab(1, "https://a.com/x", i % 2 ? "A" : "B")], sec(i));
+    t.update([tab(1, "https://a.com/x", "C")], sec(501));
+    t.update([tab(1, "https://a.com/x", "C")], sec(505));
+    expect(t.take().some((i) => i.title === "C")).toBe(true);
   });
 
   it("reading 200 different pages of one site is never hidden by that limit", () => {

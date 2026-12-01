@@ -68,6 +68,9 @@ async def ingest_open_items(db: AsyncSession, device: Device, items: list[Incomi
     ]
     if not valid:
         return 0
+    # A break that is applied at this moment (purge_outside_working) comes first or after, never in between: it would
+    # cut these items and this upload, still without the break, would make them longer again.
+    await db.execute(select(Device.id).where(Device.id == device.id).with_for_update())
     intervals = await working_intervals(db, emp, min(i.started_at for i in valid), max(i.ended_at for i in valid))
     blocked = {b.lower() for b in t.other_browsers}
     rows: dict[tuple, dict] = {}

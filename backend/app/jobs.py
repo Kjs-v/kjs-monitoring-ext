@@ -84,23 +84,14 @@ async def _check_extension(db, dev: Device, emp: Employee, cfg, now) -> None:
     """The browser is used but not one tab arrives: the extension is off, or was never installed."""
     minutes = cfg.alerts.extension_silent_min
     since = now - timedelta(minutes=2 * minutes)
-    seen = (
-        await db.execute(
-            select(OpenItem.kind, func.lower(OpenItem.app_name))
-            .where(OpenItem.device_id == dev.id, OpenItem.ended_at > since)
-            .distinct()
-        )
-    ).all()
-    working = {app for kind, app in seen if kind == "tab"}  # browsers whose extension reports
-    old = await db.scalar(
-        select(Alert).where(Alert.type == "extension.silent", Alert.resolved_at.is_(None), Alert.device_id == dev.id)
-    )
-    if old is not None:
-        if set((old.data or {}).get("apps", [])) <= working:
-            old.resolved_at = now
-        return  # another browser's tabs never clear it
-    if not any(kind == "window" for kind, _ in seen):
-        return  # an agent before 0.2.0: it can't know
+    recent = (OpenItem.device_id == dev.id, OpenItem.ended_at > since)
+    known = await db.scalar(select(func.min(OpenItem.started_at)).where(*recent, OpenItem.kind == "window"))
+    if known is None:
+        return  # an agent before 0.2.0, or just switched on: it can't know
+    tabs = select(func.lower(OpenItem.app_name)).where(*recent, OpenItem.kind == "tab").distinct()
+    working = set((await db.scalars(tabs)).all())  # browsers whose extension reports
+    named = {"chrome.exe", "msedge.exe"} & {b.lower() for b in cfg.tracking.browser_processes}  # what the extension calls itself
+    since = max(since, known)  # only since the laptop reports what is open
     used: dict[str, float] = {}
     spans = await db.scalars(
         select(ActivityEvent).where(
@@ -108,15 +99,23 @@ async def _check_extension(db, dev: Device, emp: Employee, cfg, now) -> None:
             ActivityEvent.source == "app",
             ActivityEvent.is_idle.is_(False),
             ActivityEvent.ended_at > since,
-            func.lower(ActivityEvent.app_name).in_([b.lower() for b in cfg.tracking.browser_processes]),
+            func.lower(ActivityEvent.app_name).in_(named),
         )
     )
     for e in spans:
         app = e.app_name.lower()
         used[app] = used.get(app, 0) + (e.ended_at - max(e.started_at, since)).total_seconds() / 60
     silent = sorted(app for app, m in used.items() if m >= minutes and app not in working)
-    if silent:
+    old = await db.scalar(
+        select(Alert).where(Alert.type == "extension.silent", Alert.resolved_at.is_(None), Alert.device_id == dev.id)
+    )
+    if not silent:
+        if old is not None:
+            old.resolved_at = now
+    elif old is None:
         await raise_alert(db, "extension.silent", employee_id=emp.id, device_id=dev.id, data={"apps": silent})
+    elif (old.data or {}).get("apps") != silent:
+        old.data = {"apps": silent}
 
 
 async def job_escalate() -> None:

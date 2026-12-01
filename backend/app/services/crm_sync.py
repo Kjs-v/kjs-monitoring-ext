@@ -97,8 +97,10 @@ async def apply_changes(db: AsyncSession, changes: Iterable[AttendanceChange]) -
 async def purge_outside_working(db: AsyncSession, employee: Employee, start: datetime, end: datetime) -> int:
     """Delete activity and screenshots captured in [start, end) outside working time
     (e.g. between the real break start and the moment the poll noticed it)."""
+    # locked: an upload of open items at this moment (ingest_open_items) comes first or after
+    locked = select(Device.id).where(Device.employee_id == employee.id).order_by(Device.id).with_for_update()
+    device_ids = list((await db.scalars(locked)).all())
     intervals = await working_intervals(db, employee, start, end)
-    device_ids = [d.id for d in (await db.scalars(select(Device).where(Device.employee_id == employee.id))).all()]
     if not device_ids:
         return 0
     removed = 0
