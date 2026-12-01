@@ -198,6 +198,9 @@ async def unlock_requests(
 
 
 async def daily_report(db: AsyncSession, emp: Employee, day: date, rebuild: bool = True) -> dict:
+    rc = get_runtime_config().config
+    if day < datetime.now(rc.tz).date() - timedelta(days=rc.retention.activity_days):
+        rebuild = False  # its activity is deleted: building it again would save an empty day over the real one
     row = await build_daily_summary(db, emp, day) if rebuild else await db.get(DailySummary, (emp.id, day.isoformat()))
     if row is None:
         row = await build_daily_summary(db, emp, day)
