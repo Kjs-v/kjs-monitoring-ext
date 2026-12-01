@@ -66,4 +66,6 @@ export const ALERT_LABEL: Record<string, string> = {
   "agent.offline": "Laptop offline",
   "agent.tampered": "Agent tampering suspected",
   "crm.sync_failed": "CRM sync failing",
+  "extension.silent": "Browser extension not reporting",
+  "browser.other": "Another browser is open",
 };

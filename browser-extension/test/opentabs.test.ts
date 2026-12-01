@@ -67,10 +67,23 @@ describe("OpenTabs", () => {
     expect(t.take()[0].sound_sec).toBe(30);
   });
 
-  it("never internal pages, files, extensions or incognito", () => {
+  it("pages that are no websites: title only, never the address", () => {
     const t = on();
-    const urls = ["chrome://settings", "edge://x", "file:///C:/x", "chrome-extension://a/b", "about:blank", "javascript:alert(1)", "", "x"];
-    const tabs = [...urls.map((u, i) => tab(i, u)), { ...A, incognito: true }, { url: "https://a.com" }, { id: 9 }];
+    const tabs = ["chrome://settings/x", "edge://newtab", "file:///C:/Users/me/report.pdf", "chrome-extension://a/b", "about:blank"].map((u, i) => tab(i, u, `T${i}`));
+    t.setLinks(true);
+    t.update(tabs, sec(0));
+    t.update(tabs, sec(10));
+    const got = t.take();
+    expect(got.map((i) => [i.domain, i.title, i.url])).toEqual([
+      ["(browser page)", "T0", undefined], ["(browser page)", "T1", undefined], ["(local file)", "T2", undefined],
+      ["(browser page)", "T3", undefined], ["(browser page)", "T4", undefined],
+    ]);
+    expect(JSON.stringify(got)).not.toContain("Users");
+  });
+
+  it("never incognito, and nothing without an address", () => {
+    const t = on();
+    const tabs = [tab(1, ""), tab(2, "x"), { ...A, incognito: true }, { url: "https://a.com" }, { id: 9 }];
     t.update(tabs, sec(0));
     t.update(tabs, sec(10));
     expect(t.take()).toEqual([]);
@@ -109,11 +122,20 @@ describe("OpenTabs", () => {
 
   it("a title that changes all the time never becomes thousands of items", () => {
     const t = on();
-    for (let i = 0; i < 500; i++) t.update([tab(1, "https://a.com", `${i} left`), tab(2, "https://b.com", "calm")], sec(i));
-    const got = t.take();
-    expect(got.length).toBeLessThanOrEqual(21);
+    const got: ReturnType<typeof t.take> = [];
+    for (let i = 0; i < 500; i++) {
+      t.update([tab(1, "https://a.com", `${i} left`), tab(2, "https://b.com", "calm")], sec(i));
+      if (i % 60 === 59 || i === 499) got.push(...t.take()); // uploads in between must not start the limit again
+    }
+    expect(new Set(got.map((i) => `${i.item} ${i.title} ${i.started_at}`)).size).toBeLessThanOrEqual(31);
     expect(got.some((i) => i.item === "1" && i.ended_at === iso(499))).toBe(true);
-    expect(got.find((i) => i.item === "2")).toMatchObject({ started_at: iso(0), ended_at: iso(499) });
+    expect(got.filter((i) => i.item === "2").at(-1)).toMatchObject({ started_at: iso(0), ended_at: iso(499) });
+  });
+
+  it("reading 200 different pages of one site is never hidden by that limit", () => {
+    const t = on();
+    for (let i = 0; i < 200; i++) t.update([tab(1, `https://a.com/p${i}`, `page ${i}`)], sec(i));
+    expect(new Set(t.take().map((i) => i.title)).size).toBeGreaterThanOrEqual(199);
   });
 
   it("going to another site is never hidden by that limit", () => {

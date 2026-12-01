@@ -43,6 +43,12 @@ def _text(value: str | None, limit: int) -> str | None:
     return value[:limit].strip() or None
 
 
+def _share(sound_sec: int, started: datetime, ended: datetime, s: datetime, e: datetime) -> int:
+    """The part of the sound that falls into [s, e): never counted twice when an item is cut."""
+    total = (ended - started).total_seconds()
+    return int(min(sound_sec, total) * (e - s).total_seconds() / total) if total > 0 else 0
+
+
 async def ingest_open_items(db: AsyncSession, device: Device, items: list[IncomingItem]) -> int:
     """One row per open item and working interval. Sent again while it stays open: only its end moves forward, so a
     retry, a late part or a restart never doubles or shrinks it."""
@@ -81,7 +87,7 @@ async def ingest_open_items(db: AsyncSession, device: Device, items: list[Incomi
             rows[key, s] = {
                 "device_id": device.id, "key": key, "kind": i.kind, "app_name": app, "title": title, "domain": domain,
                 "url": url, "system": i.system, "started_at": s, "ended_at": max(e, old["ended_at"]) if old else e,
-                "sound_sec": max(min(i.sound_sec, int((e - s).total_seconds())), old["sound_sec"] if old else 0),
+                "sound_sec": max(_share(i.sound_sec, i.started_at, i.ended_at, s, e), old["sound_sec"] if old else 0),
             }  # fmt: skip
     values = list(rows.values())
     for n in range(0, len(values), 500):  # SQLite and Postgres limit the parameters of one statement
@@ -130,7 +136,7 @@ async def day_items(
                 "domain": i.domain,
                 "url": i.url,
                 "system": i.system,
-                "sound_sec": i.sound_sec,
+                "sound_sec": _share(i.sound_sec, i.started_at, i.ended_at, max(i.started_at, start), min(i.ended_at, end)),
                 "started_at": max(i.started_at, start),
                 "ended_at": min(i.ended_at, end),
             }

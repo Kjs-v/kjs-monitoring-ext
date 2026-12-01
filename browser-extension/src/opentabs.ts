@@ -1,6 +1,7 @@
 /**
  * Pure logic (no chrome.* calls): turns "which tabs are open right now" into items with a start and an end.
  * A tab still open is handed out again and again with the same start and a later end; the server moves its end forward.
+ * A page that is no website (a local file, the browser's own pages) has only its title, never its address.
  * Only the site, the page title, whether it plays sound and (with tracking.record_links) the link without anything
  * after ? or #. Never page content.
  */
@@ -37,8 +38,9 @@ interface Span {
 }
 
 const MAX_TITLE = 500;
-/** A title that changes all the time (a timer) must not become thousands of items. */
-const MAX_PAGES_PER_TAB = 20;
+/** A title that changes all the time on the same page (a timer) must not become thousands of items. */
+const MAX_TITLES_PER_HOUR = 30;
+const HOUR_MS = 3_600_000;
 const MAX_CLOSED = 2000;
 /** The browser wakes us at least every 30 s: longer means the laptop slept. */
 const MAX_PAUSE_MS = 90_000;
@@ -50,9 +52,18 @@ function cut(s: string): string {
   return [...s.slice(0, MAX_TITLE * 2)].slice(0, MAX_TITLE).join("");
 }
 
+/** The site; for pages that are no websites a fixed name, so that they are seen too (and the extension is known to work). */
+function siteOf(url: string | undefined): string | null {
+  const domain = domainOf(url);
+  if (domain !== null || !url) return domain;
+  if (/^file:/i.test(url)) return "(local file)";
+  return /^(chrome|edge|about|chrome-extension|extension|devtools|view-source|data|blob):/i.test(url) ? "(browser page)" : null;
+}
+
 export class OpenTabs {
   private open = new Map<string, Span>();
-  private pages = new Map<string, number>();
+  private titles = new Map<string, number>();
+  private titlesSince = 0;
   private closed: Span[] = [];
   private unsent: OpenItem[] = [];
   private last = 0;
@@ -87,9 +98,13 @@ export class OpenTabs {
     if (!this.on) return;
     if (now < this.last || now - this.last > MAX_PAUSE_MS) this.closeAll();
     this.last = now;
+    if (now < this.titlesSince || now - this.titlesSince >= HOUR_MS) {
+      this.titles.clear();
+      this.titlesSince = now;
+    }
     const seen = new Set<string>();
     for (const t of tabs) {
-      const domain = domainOf(t.url);
+      const domain = siteOf(t.url);
       if (domain === null || t.id === undefined || t.incognito) continue;
       const tab = String(t.id);
       const title = cut(t.title ?? "");
@@ -97,14 +112,15 @@ export class OpenTabs {
       const key = JSON.stringify([tab, domain, title, url]);
       let span = this.open.get(key);
       if (!span) {
-        const n = this.pages.get(tab) ?? 0;
+        const page = `${tab} ${t.url}`; // only compared here, never recorded
+        const n = this.titles.get(page) ?? 0;
         const before = [...this.open].find(([, s]) => s.tab === tab && s.domain === domain);
-        if (n >= MAX_PAGES_PER_TAB && before) {
-          // Too many titles since the last upload: the page open now stays.
+        if (n >= MAX_TITLES_PER_HOUR && before) {
+          // Too many titles of this page this hour: the one open now stays.
           span = before[1];
           seen.add(before[0]);
         } else {
-          this.pages.set(tab, n + 1);
+          this.titles.set(page, n + 1);
           span = { tab, domain, title, url, start: now, end: now, soundMs: 0, audible: false };
           this.open.set(key, span);
           seen.add(key);
@@ -126,7 +142,6 @@ export class OpenTabs {
   take(): OpenItem[] {
     const out = [...this.closed, ...this.open.values()].filter((s) => s.end > s.start).map((s) => this.item(s));
     this.closed = [];
-    this.pages.clear();
     this.unsent.push(...out);
     const all = this.unsent.slice(-MAX_CLOSED);
     this.unsent = [];

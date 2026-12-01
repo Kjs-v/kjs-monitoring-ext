@@ -57,7 +57,31 @@ internal static class Native
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
     private const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, DWMWA_CLOAKED = 14;
-    private const int DWM_CLOAKED_SHELL = 2; // on another virtual desktop: open all the same
+    private const int DWM_CLOAKED_SHELL = 2; // on another virtual desktop, or a store app Windows keeps ready
+
+    [ComImport, Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IVirtualDesktopManager
+    {
+        [PreserveSig] int IsWindowOnCurrentVirtualDesktop(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] out bool onCurrent);
+        [PreserveSig] int GetWindowDesktopId(IntPtr hwnd, out Guid desktop);
+    }
+
+    private static readonly Lazy<IVirtualDesktopManager?> Desktops = new(() =>
+    {
+        try
+        {
+            var type = Type.GetTypeFromCLSID(new Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a"));
+            return type is null ? null : Activator.CreateInstance(type) as IVirtualDesktopManager;
+        }
+        catch (COMException) { return null; }
+    });
+
+    /// <summary>A hidden store app is on no desktop, or on the one in front; only a real window is on another one.</summary>
+    private static bool OnAnotherDesktop(IntPtr hwnd) =>
+        Desktops.Value is { } d
+        && d.IsWindowOnCurrentVirtualDesktop(hwnd, out var current) == 0 && !current
+        && d.GetWindowDesktopId(hwnd, out var id) == 0 && id != Guid.Empty;
+
     private const uint GW_OWNER = 4;
 
     /// <summary>The windows a person sees in the task bar, minimized ones and other virtual desktops included.</summary>
@@ -71,7 +95,8 @@ internal static class Native
             var app = (style & WS_EX_APPWINDOW) != 0;
             if (!app && ((style & WS_EX_TOOLWINDOW) != 0 || GetWindow(hwnd, GW_OWNER) != IntPtr.Zero)) return true;
             // store apps that are not open keep a hidden ("cloaked") window
-            if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out var cloaked, sizeof(int)) == 0 && cloaked is not (0 or DWM_CLOAKED_SHELL)) return true;
+            if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out var cloaked, sizeof(int)) == 0 && cloaked != 0
+                && !(cloaked == DWM_CLOAKED_SHELL && OnAnotherDesktop(hwnd))) return true;
             var title = WindowTitle(hwnd);
             if (title.Length == 0) return true;
             GetWindowThreadProcessId(hwnd, out var pid);

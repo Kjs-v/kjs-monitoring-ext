@@ -124,20 +124,30 @@ async def purge_outside_working(db: AsyncSession, employee: Employee, start: dat
         )
     ).all()
     if opened:
-        # Open all day, so an item reaches back before `start` and may span several intervals: the first stays in this
-        # row, the laptop sends the others again.
+        # Open all day, so an item reaches back before `start` and may span several intervals: one row each. What is
+        # closed is never sent again, so the part after a break must be kept here.
         spans = await working_intervals(db, employee, min(i.started_at for i in opened), max(i.ended_at for i in opened))
         taken = {(i.device_id, i.key, i.started_at) for i in opened}
     for it in opened:
-        iv = next((iv for iv in spans if iv.overlaps(it.started_at, it.ended_at)), None)
-        begin = max(it.started_at, iv.start) if iv else None
-        if begin is None or (begin != it.started_at and (it.device_id, it.key, begin) in taken):
+        first, last, sound = it.started_at, it.ended_at, it.sound_sec
+        parts = [(max(first, iv.start), min(last, iv.end)) for iv in spans if iv.overlaps(first, last)]
+        row: OpenItem | None = it
+        for begin, stop in parts:
+            if begin != first and (it.device_id, it.key, begin) in taken:
+                continue
+            taken.add((it.device_id, it.key, begin))
+            if row is None:
+                row = OpenItem(
+                    device_id=it.device_id, key=it.key, kind=it.kind, app_name=it.app_name, title=it.title,
+                    domain=it.domain, url=it.url, system=it.system,
+                )  # fmt: skip
+                db.add(row)
+            row.started_at, row.ended_at = begin, stop
+            row.sound_sec = int(sound * ((stop - begin) / (last - first)))
+            row = None
+        if row is it:
             await db.delete(it)
             removed += 1
-            continue
-        taken.add((it.device_id, it.key, begin))
-        it.started_at, it.ended_at = begin, min(it.ended_at, iv.end)
-        it.sound_sec = min(it.sound_sec, int((it.ended_at - it.started_at).total_seconds()))
     shots = (
         await db.scalars(
             select(Screenshot).where(

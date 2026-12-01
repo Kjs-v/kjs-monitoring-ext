@@ -84,35 +84,39 @@ async def _check_extension(db, dev: Device, emp: Employee, cfg, now) -> None:
     """The browser is used but not one tab arrives: the extension is off, or was never installed."""
     minutes = cfg.alerts.extension_silent_min
     since = now - timedelta(minutes=2 * minutes)
-    newest = dict(
-        (
-            await db.execute(
-                select(OpenItem.kind, func.max(OpenItem.ended_at))
-                .where(OpenItem.device_id == dev.id, OpenItem.ended_at > since)
-                .group_by(OpenItem.kind)
-            )
-        ).all()
+    seen = (
+        await db.execute(
+            select(OpenItem.kind, func.lower(OpenItem.app_name))
+            .where(OpenItem.device_id == dev.id, OpenItem.ended_at > since)
+            .distinct()
+        )
+    ).all()
+    working = {app for kind, app in seen if kind == "tab"}  # browsers whose extension reports
+    old = await db.scalar(
+        select(Alert).where(Alert.type == "extension.silent", Alert.resolved_at.is_(None), Alert.device_id == dev.id)
     )
-    if "tab" in newest:
-        await resolve_alerts(db, "extension.silent", device_id=dev.id)
-        return
-    if "window" not in newest:
+    if old is not None:
+        if set((old.data or {}).get("apps", [])) <= working:
+            old.resolved_at = now
+        return  # another browser's tabs never clear it
+    if not any(kind == "window" for kind, _ in seen):
         return  # an agent before 0.2.0: it can't know
-    browsers = [b.lower() for b in cfg.tracking.browser_processes]
+    used: dict[str, float] = {}
     spans = await db.scalars(
         select(ActivityEvent).where(
             ActivityEvent.device_id == dev.id,
             ActivityEvent.source == "app",
             ActivityEvent.is_idle.is_(False),
             ActivityEvent.ended_at > since,
-            func.lower(ActivityEvent.app_name).in_(browsers),
+            func.lower(ActivityEvent.app_name).in_([b.lower() for b in cfg.tracking.browser_processes]),
         )
     )
-    used = sum((e.ended_at - max(e.started_at, since)).total_seconds() for e in spans) / 60
-    if used >= minutes:
-        await raise_alert(
-            db, "extension.silent", employee_id=emp.id, device_id=dev.id, data={"browser_min": round(used)}
-        )
+    for e in spans:
+        app = e.app_name.lower()
+        used[app] = used.get(app, 0) + (e.ended_at - max(e.started_at, since)).total_seconds() / 60
+    silent = sorted(app for app, m in used.items() if m >= minutes and app not in working)
+    if silent:
+        await raise_alert(db, "extension.silent", employee_id=emp.id, device_id=dev.id, data={"apps": silent})
 
 
 async def job_escalate() -> None:

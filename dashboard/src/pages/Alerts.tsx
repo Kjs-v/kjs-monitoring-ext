@@ -10,6 +10,8 @@ const TONE: Record<string, string> = {
   "agent.tampered": "border-l-red-500",
   "lock.rejected": "border-l-red-400",
   "crm.sync_failed": "border-l-red-500",
+  "extension.silent": "border-l-red-500",
+  "browser.other": "border-l-amber-400",
   "agent.offline": "border-l-amber-400",
   "lock.escalated": "border-l-amber-400",
   "lock.requested": "border-l-blue-400",

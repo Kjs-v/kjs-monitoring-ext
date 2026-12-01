@@ -109,6 +109,39 @@ async def test_a_late_reported_break_also_cuts_the_start_and_deletes_what_lies_i
     assert len(await _rows(db)) == 1
 
 
+async def test_a_late_break_keeps_the_working_time_after_it_of_something_already_closed(app_client, monkeypatch, db):
+    from app.services.crm_client import get_crm_client
+    from app.services.crm_sync import poll_attendance
+
+    _, dev, _ = await _setup(app_client, monkeypatch)
+    await _send(app_client, dev, _tab(start=70, end=10, sound_sec=600))
+    for event, at in (("break_start", 50), ("break_end", 40), ("break_start", 30), ("break_end", 25)):
+        app_client.fake_crm.add("EMP-1", event, ago(at), "tea" if event == "break_start" else None)
+    await poll_attendance(db, get_crm_client())
+    rows = await _rows(db)
+    got = [(round((now() - r.started_at).total_seconds() / 60), round((now() - r.ended_at).total_seconds() / 60)) for r in rows]
+    assert got == [(70, 50), (40, 30), (25, 10)]
+    assert all(r.title == "Song" for r in rows)
+    assert 300 < sum(r.sound_sec for r in rows) <= 600  # shared out, never counted twice
+
+
+async def test_sound_is_shared_between_working_periods_and_days(app_client, monkeypatch, db):
+    owner, dev, _ = await _setup(app_client, monkeypatch)
+    await crm_event(app_client, "EMP-1", "break_start", ago(40), "tea")
+    await crm_event(app_client, "EMP-1", "break_end", ago(30))
+    await _send(app_client, dev, _tab(start=60, end=10, sound_sec=600))
+    rows = await _rows(db)
+    assert len(rows) == 2 and sum(r.sound_sec for r in rows) <= 600
+    from app.services.open_items import day_items
+
+    (row, other) = rows
+    await db.delete(other)
+    row.started_at, row.ended_at, row.sound_sec = ago(60), ago(40), 1200
+    await db.commit()
+    (half,) = (await day_items(db, [row.device_id], ago(50), now(), None, None, False))["items"]
+    assert 590 <= half["sound_sec"] <= 610
+
+
 async def test_nothing_is_kept_on_a_break_or_off_duty(app_client, monkeypatch, db):
     _, dev, _ = await _setup(app_client, monkeypatch)
     await crm_event(app_client, "EMP-1", "break_start", ago(40), "lunch")
@@ -327,3 +360,25 @@ async def test_a_browser_used_only_shortly_is_no_reason_for_an_alert(app_client,
     await _send(app_client, dev, {**_tab(item="5", domain=None), "kind": "window", "ended_at": now().isoformat()})
     await job_detect_offline()
     assert await db.scalar(select(Alert).where(Alert.type == "extension.silent")) is None
+
+
+async def _silent(db):
+    from app.jobs import job_detect_offline
+
+    await job_detect_offline()
+    db.expire_all()
+    q = select(Alert).where(Alert.type == "extension.silent", Alert.resolved_at.is_(None))
+    return [a.data["apps"] for a in (await db.scalars(q)).all()]
+
+
+async def test_tabs_of_another_browser_never_hide_a_silent_one(app_client, monkeypatch, db):
+    _, dev, _ = await _setup(app_client, monkeypatch)
+    e = {"source": "app", "app_name": "msedge.exe", "started_at": ago(25).isoformat(), "ended_at": now().isoformat()}
+    await app_client.post("/api/agent/events", headers=dev, json={"events": [e]})
+    await _send(app_client, dev, {**_tab(item="5", domain=None), "kind": "window", "ended_at": now().isoformat()})
+    await _send(app_client, dev, _tab(item="6", start=20, end=0))  # chrome, minimized, with the extension
+    assert await _silent(db) == [["msedge.exe"]]
+    await _send(app_client, dev, _tab(item="7", start=20, end=0))
+    assert await _silent(db) == [["msedge.exe"]]  # still silent: chrome does not clear it
+    await _send(app_client, dev, _tab(item="8", start=3, end=0, app_name="msedge.exe"))
+    assert await _silent(db) == []

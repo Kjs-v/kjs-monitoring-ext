@@ -79,11 +79,24 @@ public class OpenItemTrackerTests
     public void A_title_that_changes_all_the_time_never_becomes_thousands_of_items()
     {
         var t = new OpenItemTracker();
-        for (var i = 0; i < 500; i++) t.Update(T.AddSeconds(2 * i), [Win("1", $"{i} s left"), Win("2", "calm")]);
-        var items = t.Take();
-        Assert.True(items.Count <= OpenItemTracker.MaxTitlesPerItem + 1, $"{items.Count} items");
+        var items = new List<OpenItemDto>();
+        for (var i = 0; i < 500; i++)
+        {
+            t.Update(T.AddSeconds(2 * i), [Win("1", $"{i} s left"), Win("2", "calm")]);
+            if (i % 30 == 29 || i == 499) items.AddRange(t.Take()); // uploads in between must not start the limit again
+        }
+        var rows = items.Select(i => (i.Item, i.Title, i.StartedAt)).Distinct().Count();
+        Assert.True(rows <= OpenItemTracker.MaxTitlesPerHour + 1, $"{rows} rows");
         Assert.Equal(T.AddSeconds(998), items.Where(i => i.Item == "1").Max(i => i.EndedAt)); // still known to be open
         Assert.Contains(items, i => i.Item == "2" && i.StartedAt == T && i.EndedAt == T.AddSeconds(998));
+    }
+
+    [Fact]
+    public void After_an_hour_new_titles_are_recorded_again()
+    {
+        var t = new OpenItemTracker();
+        for (var i = 0; i <= 3700; i += 2) t.Update(T.AddSeconds(i), [Win("1", $"{i}")]);
+        Assert.Contains(t.Take(), x => x.Title == "3610");
     }
 
     [Theory]
@@ -241,6 +254,30 @@ public class OpenItemQueueTests
         rt.UpdateClock(DateTimeOffset.UtcNow.AddMinutes(10).AddSeconds(3)); // a little different every time
         queue.Add([Item("1", 20)]);
         Assert.Equal(start, Assert.Single(store.PeekOpenItems(10)).Item.StartedAt);
+    }
+
+    [Fact]
+    public void A_clock_found_to_be_wrong_later_is_corrected_for_items_already_open()
+    {
+        using var dir = new TempDir();
+        using var store = Store(dir);
+        var rt = new AgentRuntime(store, new Signals(), NullLogger<AgentRuntime>.Instance);
+        var queue = new OpenItemQueue(rt, store);
+        queue.Add([Item("1", 10)]); // started offline: nothing known about the clock yet
+        rt.UpdateClock(DateTimeOffset.UtcNow.AddMinutes(-10)); // the laptop is 10 min fast
+        queue.Add([Item("1", 20)]);
+        var newest = store.PeekOpenItems(10)[^1].Item;
+        Assert.True((newest.EndedAt - T).TotalMinutes is > -9.9 and < -9.4, $"{newest.EndedAt}"); // not 10 min in the future
+    }
+
+    [Fact]
+    public void The_clock_correction_is_known_again_after_a_restart()
+    {
+        using var dir = new TempDir();
+        using var store = Store(dir);
+        new AgentRuntime(store, new Signals(), NullLogger<AgentRuntime>.Instance).UpdateClock(DateTimeOffset.UtcNow.AddMinutes(-10));
+        var again = new AgentRuntime(store, new Signals(), NullLogger<AgentRuntime>.Instance);
+        Assert.True((again.ToServerTime(T) - T).TotalMinutes is > -10.1 and < -9.9);
     }
 
     [Fact]

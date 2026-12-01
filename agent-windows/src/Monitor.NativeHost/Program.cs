@@ -65,6 +65,7 @@ internal static class Program
         using var stdout = Console.OpenStandardOutput();
         using var pipe = new PipeClient("native");
         var tracking = false;
+        List<OpenItemDto> unsent = []; // the service was restarting
 
         pipe.MessageReceived += m =>
         {
@@ -102,7 +103,9 @@ internal static class Program
                         Title = i.Title, Url = i.Url, SoundSec = i.SoundSec, StartedAt = i.StartedAt, EndedAt = i.EndedAt,
                     })
                     .ToList();
-                if (items.Count > 0) await pipe.TrySendAsync(new PipeMessage { Type = PipeTypes.OpenItems, OpenItems = items });
+                items = [.. unsent.Concat(items).TakeLast(2000)];
+                unsent = items.Count == 0 || await pipe.TrySendAsync(new PipeMessage { Type = PipeTypes.OpenItems, OpenItems = items })
+                    ? [] : items;
                 continue;
             }
             if (msg?.Type != "events" || msg.Events is not { Count: > 0 } || !tracking) continue;
