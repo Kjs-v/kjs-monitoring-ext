@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, agent, crm, ws
+from app.api import admin, agent, crm, crm_monitor, ws
 from app.core.db import create_all, get_engine
 from app.core.runtime_config import get_runtime_config
 from app.core.settings import get_settings
@@ -59,6 +59,7 @@ def create_app() -> FastAPI:
     app.include_router(agent.router)
     app.include_router(ws.router)
     app.include_router(crm.router)
+    app.include_router(crm_monitor.router)
     app.include_router(crm.sso_router)
     app.include_router(admin.router)
     app.include_router(admin.files_router)

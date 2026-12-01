@@ -110,6 +110,31 @@ async def state_message(device: Device) -> dict:
     return {"type": "state.changed", "state": device.state, "at": utcnow().isoformat()}
 
 
+async def release_locks(db: AsyncSession, dev: Device, now: datetime) -> None:
+    """Close this laptop's open locks without a decision (checked out, or the laptop was removed): off the waiting
+    list, no escalation, alerts cleared, and a late "reject" can't lock it again. The caller commits."""
+    open_locks = (
+        await db.scalars(
+            select(LockEvent)
+            .where(
+                LockEvent.device_id == dev.id,
+                LockEvent.status.in_([LockStatus.LOCKED, LockStatus.PENDING, LockStatus.REJECTED]),
+            )
+            .order_by(LockEvent.id)
+            .with_for_update()  # a decision saved at the same moment comes first or after
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    for le in open_locks:
+        le.status = LockStatus.RELEASED
+        le.unlocked_at = now
+        waiting = select(UnlockRequest).where(UnlockRequest.lock_event_id == le.id, UnlockRequest.decision.is_(None))
+        for req in (await db.scalars(waiting)).all():
+            req.decision, req.decided_at = "released", now
+            audit(db, "system", "unlock_released", f"lock_event:{le.id}", data={"request_id": req.id})
+        await resolve_lock_alerts(db, le)
+
+
 # The CRM keeps each person's events in order by moving a quick second punch 1-2 s later than it really was, so
 # an event may be a moment in the future when it arrives. States look this far ahead, or they would be worked
 # out from before that event (checked out, but still tracked).
@@ -132,30 +157,7 @@ async def refresh_device_states(db: AsyncSession, employee_ids: Iterable[int]) -
                 continue
             if dev.state == DeviceState.LOCKED:
                 if desired == DeviceState.OFF_DUTY and cfg.lock.release_on_punch_out:
-                    open_locks = (
-                        await db.scalars(
-                            select(LockEvent)
-                            .where(
-                                LockEvent.device_id == dev.id,
-                                LockEvent.status.in_([LockStatus.LOCKED, LockStatus.PENDING, LockStatus.REJECTED]),
-                            )
-                            .order_by(LockEvent.id)
-                            .with_for_update()  # a decision saved at the same moment comes first or after
-                            .execution_options(populate_existing=True)
-                        )
-                    ).all()
-                    for le in open_locks:
-                        le.status = LockStatus.RELEASED
-                        le.unlocked_at = now
-                        # Nobody has to decide it any more: off the waiting list, no escalation, and a late
-                        # "reject" can't lock the laptop again
-                        waiting = select(UnlockRequest).where(
-                            UnlockRequest.lock_event_id == le.id, UnlockRequest.decision.is_(None)
-                        )
-                        for req in (await db.scalars(waiting)).all():
-                            req.decision, req.decided_at = "released", now
-                            audit(db, "system", "unlock_released", f"lock_event:{le.id}", data={"request_id": req.id})
-                        await resolve_lock_alerts(db, le)
+                    await release_locks(db, dev, now)
                     dev.state = DeviceState.OFF_DUTY
                     changed.append(dev)
                 continue  # a break never unlocks a laptop

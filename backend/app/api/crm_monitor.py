@@ -1,0 +1,297 @@
+"""More endpoints for the CRM's Employee Monitoring pages: one person's day, screenshots, team reports, laptops.
+
+Reading needs the CRM's key (`X-Api-Key`); the CRM checks who may see whom. Screenshots and everything that changes
+something also need `X-Actor`: a person linked to an active owner / HR / IT account here, and are written to the audit log.
+"""
+
+import uuid
+from datetime import date, datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api import common
+from app.api.deps import DB, FULL_ACCESS, client_ip, crm_actor, require_crm
+from app.api.schemas import EnrollTokenIn, EnrollTokenOut, ResolveIn
+from app.core.db import utcnow
+from app.core.runtime_config import get_runtime_config
+from app.core.security import hash_token, new_token
+from app.core.settings import get_settings
+from app.models import (
+    ActivityEvent,
+    AdminUser,
+    Alert,
+    DailySummary,
+    Device,
+    Employee,
+    EnrollToken,
+    LockEvent,
+    Screenshot,
+    UnlockRequest,
+)
+from app.services.alerts import audit
+from app.services.attendance import release_locks
+from app.services.reports import day_bounds
+from app.services.screenshots import read_screenshot
+
+router = APIRouter(prefix="/api/crm", tags=["crm"], dependencies=[Depends(require_crm)])
+
+MAX_SPANS = 5000  # one person's day; a security limit
+SUMS = (
+    "worked_min", "active_min", "idle_min", "productive_min", "neutral_min", "unproductive_min", "unaccounted_min", "lock_count"
+)
+
+
+async def full_actor(actor: Employee | None = Depends(crm_actor), db: AsyncSession = DB) -> AdminUser:
+    """The linked owner / HR / IT account of the person in X-Actor."""
+    admin = None
+    if actor is not None and actor.status == "active":
+        admin = await db.scalar(
+            select(AdminUser).where(
+                AdminUser.employee_id == actor.id, AdminUser.active.is_(True), AdminUser.role.in_(FULL_ACCESS)
+            )
+        )
+    if admin is None:
+        raise HTTPException(403, "needs a linked monitoring account (owner, HR or IT)")
+    return admin
+
+
+Full = Depends(full_actor)
+
+
+async def _device_ids(db: AsyncSession, emp: Employee) -> list[int]:
+    return list((await db.scalars(select(Device.id).where(Device.employee_id == emp.id))).all()) or [-1]
+
+
+def _bounds(emp: Employee, day: date) -> tuple[datetime, datetime]:
+    return day_bounds(day, get_runtime_config().effective(emp.department, emp.crm_employee_id).tz)
+
+
+@router.get("/person-day")
+async def person_day(employee_id: str, date_: date = Query(alias="date"), db: AsyncSession = DB):
+    """One person's day: live state, numbers, activity, locks and alerts. `kept` says how far back each kind goes."""
+    emp = await common.employee_by_crm_id(db, employee_id)
+    start, end = _bounds(emp, date_)
+    ids = await _device_ids(db, emp)
+    spans = (
+        await db.scalars(
+            select(ActivityEvent)
+            .where(
+                ActivityEvent.device_id.in_(ids),
+                ActivityEvent.started_at >= start - common.LONGEST_SPAN,
+                ActivityEvent.started_at < end,
+                ActivityEvent.ended_at > start,
+            )
+            .order_by(ActivityEvent.started_at.desc())
+            .limit(MAX_SPANS)
+        )
+    ).all()
+    locks = (
+        await db.execute(
+            select(LockEvent, UnlockRequest)
+            .outerjoin(UnlockRequest, UnlockRequest.lock_event_id == LockEvent.id)
+            .where(LockEvent.device_id.in_(ids), LockEvent.closed_at >= start, LockEvent.closed_at < end)
+            .order_by(LockEvent.closed_at, UnlockRequest.id)
+        )
+    ).all()
+    alerts = (
+        await db.scalars(
+            select(Alert)
+            .where(Alert.employee_id == emp.id, Alert.created_at >= start, Alert.created_at < end)
+            .order_by(Alert.created_at)
+        )
+    ).all()
+    live = await common.live_status(db, {emp.id})
+    tz_today = utcnow().astimezone(get_runtime_config().config.tz).date()
+    exists = bool(live and live[0]["devices"]) or bool(spans)
+    row = await db.get(DailySummary, (emp.id, date_.isoformat()))
+    day = None
+    if row is not None or (exists and date_ >= tz_today - timedelta(days=1)):
+        day = await common.daily_report(db, emp, date_, rebuild=date_ >= tz_today - timedelta(days=1))
+    retention = get_runtime_config().config.retention
+    return {
+        "employee_id": emp.crm_employee_id,
+        "date": date_.isoformat(),
+        "live": live[0] if live else None,
+        "day": day,
+        "kept": {"activity_days": retention.activity_days, "screenshots_days": retention.screenshots_days},
+        "cut": len(spans) == MAX_SPANS,
+        "spans": [
+            {
+                "source": e.source,
+                "started_at": max(e.started_at, start),
+                "ended_at": min(e.ended_at, end),
+                "app_name": e.app_name,
+                "domain": e.domain,
+                "is_idle": e.is_idle,
+                "category": e.category,
+            }
+            for e in reversed(spans)
+        ],
+        "locks": [
+            {
+                "id": le.id,
+                "closed_at": le.closed_at,
+                "reopened_at": le.reopened_at,
+                "working_gap_min": float(le.working_gap_min),
+                "status": le.status,
+                "reason": r.reason_code if r else None,
+                "reason_text": r.reason_text if r else None,
+                "decision": r.decision if r else None,
+                "comment": r.comment if r else None,
+                "decided_at": r.decided_at if r else None,
+            }
+            for le, r in locks
+        ],
+        "alerts": [
+            {"id": a.id, "type": a.type, "created_at": a.created_at, "resolved_at": a.resolved_at} for a in alerts
+        ],
+    }
+
+
+@router.get("/screenshots")
+async def screenshots(
+    request: Request, employee_id: str, date_: date = Query(alias="date"), admin: AdminUser = Full, db: AsyncSession = DB
+):
+    emp = await common.employee_by_crm_id(db, employee_id)
+    start, end = _bounds(emp, date_)
+    shots = (
+        await db.scalars(
+            select(Screenshot)
+            .where(Screenshot.device_id.in_(await _device_ids(db, emp)), Screenshot.taken_at >= start, Screenshot.taken_at < end)
+            .order_by(Screenshot.taken_at)
+        )
+    ).all()
+    audit(
+        db,
+        f"admin:{admin.id}",
+        "view_screenshots",
+        f"employee:{emp.crm_employee_id}",
+        ip=client_ip(request),
+        data={"date": date_.isoformat(), "count": len(shots), "via": "crm"},
+    )
+    await db.commit()
+    return {"screenshots": [{"id": str(s.id), "taken_at": s.taken_at, "monitor_count": s.monitor_count} for s in shots]}
+
+
+@router.get("/screenshots/{shot_id}/{kind}")
+async def screenshot_image(shot_id: uuid.UUID, kind: str, employee_id: str, _: AdminUser = Full, db: AsyncSession = DB):
+    """The picture itself. employee_id must be its owner: the CRM checked that person, not the picture."""
+    emp = await common.employee_by_crm_id(db, employee_id)
+    shot = await db.get(Screenshot, shot_id)
+    if kind not in ("thumb", "full") or shot is None or shot.device_id not in await _device_ids(db, emp):
+        raise HTTPException(404, "not found")
+    try:
+        data = read_screenshot(shot, thumb=kind == "thumb")
+    except FileNotFoundError as e:
+        raise HTTPException(404, "not found") from e
+    return Response(data, media_type="image/webp", headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/reports/team")
+async def report_team(from_: date = Query(alias="from"), to: date = Query(...), db: AsyncSession = DB):
+    """Everyone's totals for a range, from the saved daily numbers (one query: never rebuilt here)."""
+    if to < from_ or (to - from_).days > 92:
+        raise HTTPException(422, "range must be 0-92 days")
+    q = (
+        select(Employee.crm_employee_id, *(func.sum(getattr(DailySummary, k)) for k in SUMS), func.count())
+        .join(Employee, Employee.id == DailySummary.employee_id)
+        .where(DailySummary.date >= from_.isoformat(), DailySummary.date <= to.isoformat(), DailySummary.worked_min > 0)
+        .group_by(Employee.crm_employee_id)
+    )
+    people = []
+    for crm_id, *sums, days in (await db.execute(q)).all():
+        t = {k: int(v or 0) for k, v in zip(SUMS, sums, strict=True)}
+        known = t["productive_min"] + t["neutral_min"] + t["unproductive_min"]
+        pct = round(t["productive_min"] / known * 100, 2) if known else None
+        people.append({"employee_id": crm_id, "days": days, **t, "productive_pct": pct})
+    return {"from": from_.isoformat(), "to": to.isoformat(), "people": people}
+
+
+@router.get("/devices")
+async def devices(db: AsyncSession = DB):
+    rows = (
+        await db.execute(
+            select(Device, Employee).join(Employee, Employee.id == Device.employee_id).order_by(Employee.name, Device.id)
+        )
+    ).all()
+    now = utcnow()
+    rc = get_runtime_config()
+    out = []
+    for d, e in rows:
+        offline = timedelta(minutes=rc.effective(e.department, e.crm_employee_id).alerts.offline_after_min)
+        out.append(
+            {
+                "id": d.id,
+                "employee_id": e.crm_employee_id,
+                "name": e.name,
+                "hostname": d.hostname,
+                "state": d.state,
+                "online": d.last_seen_at is not None and now - d.last_seen_at < offline,
+                "agent_version": d.agent_version,
+                "last_seen_at": d.last_seen_at,
+                "last_screenshot_at": d.last_screenshot_at,
+                "enrolled_at": d.enrolled_at,
+                "revoked_at": d.revoked_at,
+            }
+        )
+    return {"devices": out, "screenshot_interval_min": rc.config.tracking.screenshot_interval_min}
+
+
+@router.post("/devices/{device_id}/revoke")
+async def revoke(device_id: int, request: Request, admin: AdminUser = Full, db: AsyncSession = DB):
+    d = await db.get(Device, device_id)
+    if d is None:
+        raise HTTPException(404, "laptop not found")
+    if d.revoked_at is None:
+        now = utcnow()
+        await release_locks(db, d, now)  # nobody has to decide about a laptop that is gone (locks first: decide()'s order)
+        d.revoked_at = now
+        for a in (await db.scalars(select(Alert).where(Alert.device_id == d.id, Alert.resolved_at.is_(None)))).all():
+            a.resolved_at = now
+        audit(db, f"admin:{admin.id}", "revoke_device", f"device:{d.id}", ip=client_ip(request), data={"via": "crm"})
+        await db.commit()
+    return {"ok": True}
+
+
+@router.post("/enroll-tokens", response_model=EnrollTokenOut)
+async def enroll_token(body: EnrollTokenIn, request: Request, admin: AdminUser = Full, db: AsyncSession = DB):
+    emp = await common.employee_by_crm_id(db, body.crm_employee_id)
+    if emp.status != "active":
+        raise HTTPException(409, "this person is not active")
+    token = new_token(18)
+    expires = utcnow() + timedelta(hours=body.valid_hours)
+    db.add(EnrollToken(token_hash=hash_token(token), employee_id=emp.id, created_by=admin.id, expires_at=expires))
+    audit(
+        db,
+        f"admin:{admin.id}",
+        "create_enroll_token",
+        f"employee:{emp.crm_employee_id}",
+        ip=client_ip(request),
+        data={"via": "crm"},
+    )
+    await db.commit()
+    url = get_settings().public_url
+    return {
+        "enroll_token": token,
+        "crm_employee_id": emp.crm_employee_id,
+        "expires_at": expires,
+        "install_command": f'powershell -ExecutionPolicy Bypass -File install.ps1 -ServerUrl "{url}" -EnrollToken "{token}"',
+    }
+
+
+@router.post("/alerts/{alert_id}/resolve")
+async def resolve(alert_id: int, body: ResolveIn, request: Request, admin: AdminUser = Full, db: AsyncSession = DB):
+    a = await db.get(Alert, alert_id, with_for_update=True)
+    if a is None:
+        raise HTTPException(404, "alert not found")
+    if a.type == "lock.requested":
+        raise HTTPException(409, "decide the unlock request instead")
+    if a.resolved_at is None:
+        a.resolved_at = utcnow()
+        a.data = {**(a.data or {}), "resolved_by": admin.id, "note": body.note}
+        audit(db, f"admin:{admin.id}", "resolve_alert", f"alert:{a.id}", ip=client_ip(request), data={"via": "crm"})
+        await db.commit()
+    return {"ok": True}
