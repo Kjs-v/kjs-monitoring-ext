@@ -26,6 +26,11 @@ async def live_status(db: AsyncSession = DB):
     return {"employees": await common.live_status(db, None)}
 
 
+@router.get("/team-day")
+async def team_day(date_: date = Query(alias="date"), db: AsyncSession = DB):
+    return {"date": date_.isoformat(), "people": await common.team_day(db, date_)}
+
+
 @router.get("/alerts")
 async def alerts(since: datetime | None = None, open_only: bool = False, db: AsyncSession = DB):
     return {"alerts": await common.alerts_since(db, since, None, open_only)}

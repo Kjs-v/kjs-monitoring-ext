@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.db import utcnow
 from app.core.runtime_config import get_runtime_config
-from app.models import Alert, DailySummary, Device, Employee, LockEvent, UnlockRequest
+from app.models import ActivityEvent, Alert, DailySummary, Device, DeviceState, Employee, LockEvent, UnlockRequest
 from app.services.reports import build_daily_summary, summary_dict
 
 
@@ -56,6 +56,72 @@ async def live_status(db: AsyncSession, employee_ids: set[int] | None) -> list[d
                 "devices": devices,
             }
         )
+    return out
+
+
+USING_MAX_AGE = timedelta(minutes=5)  # activity older than this is not "now"
+LONGEST_SPAN = timedelta(hours=12)  # ingest cuts longer ones: bounds the search, so the (device, started_at) index is used
+SUMMARY_MAX_AGE = timedelta(minutes=2)  # numbers of one person are built at most this often while they can still change
+YESTERDAY_MAX_AGE = timedelta(minutes=30)  # a laptop may upload late what it recorded offline
+
+
+async def _using_now(db: AsyncSession, device_ids: list[int], browsers: set[str]) -> dict[int, tuple[datetime, str]]:
+    """{device: (when, the app or site in front right now)}. The newest app span decides: idle = nothing, a browser =
+    its site when the extension reports one (the two are sampled on their own clocks), anything else = the app."""
+    since = utcnow() - USING_MAX_AGE
+    q = select(ActivityEvent).where(
+        ActivityEvent.device_id.in_(device_ids or [-1]),
+        ActivityEvent.started_at >= since - LONGEST_SPAN,
+        ActivityEvent.ended_at >= since,
+    )
+    app: dict[int, ActivityEvent] = {}
+    web: dict[int, ActivityEvent] = {}
+    for e in (await db.scalars(q)).all():
+        newest = web if e.source == "web" else app
+        if e.source == "web" and (e.is_idle or not e.domain):
+            continue
+        if e.device_id not in newest or e.ended_at > newest[e.device_id].ended_at:
+            newest[e.device_id] = e
+    out = {}
+    for d in {*app, *web}:
+        a, w = app.get(d), web.get(d)
+        if a is not None and a.is_idle:
+            continue
+        in_browser = a is None or (a.app_name or "").lower() in browsers
+        name = w.domain if w is not None and in_browser else a.app_name if a is not None else None
+        if name:
+            out[d] = (max(x.ended_at for x in (a, w) if x is not None), name)
+    return out
+
+
+async def team_day(db: AsyncSession, day: date) -> list[dict[str, Any]]:
+    """Everyone's live state and their numbers for one day, in one call (the CRM's team page). Numbers that can still
+    change are built again when too old; an older day is read as saved (its raw data may be gone by now)."""
+    people = await live_status(db, None)
+    now = utcnow()
+    cfg = get_runtime_config()
+    today = now.astimezone(cfg.config.tz).date()
+    by_crm = {e.crm_employee_id: e for e in (await db.scalars(select(Employee).where(Employee.status == "active"))).all()}
+    rows = {r.employee_id: r for r in (await db.scalars(select(DailySummary).where(DailySummary.date == day.isoformat()))).all()}
+    working = [d["device_id"] for p in people for d in p["devices"] if d["state"] == DeviceState.WORKING]
+    browsers = {b.lower() for b in cfg.config.tracking.browser_processes}
+    using = await _using_now(db, working, browsers) if day == today else {}
+    out = []
+    for p in people:
+        emp = by_crm.get(p["employee_id"])
+        if emp is None:  # left between the two reads
+            continue
+        row = rows.get(emp.id)
+        age = now - row.updated_at if row else None
+        if p["devices"] and day == today:
+            # Off duty, nothing new comes in: the 15-minute job's numbers are enough
+            stale = age is None or (age > SUMMARY_MAX_AGE and p["status"] != DeviceState.OFF_DUTY)
+        else:
+            stale = bool(p["devices"]) and day == today - timedelta(days=1) and (age is None or age > YESTERDAY_MAX_AGE)
+        if stale:
+            row = await build_daily_summary(db, emp, day)
+        now_using = max((using[d["device_id"]] for d in p["devices"] if d["device_id"] in using), default=None)
+        out.append({**p, "using": now_using[1] if now_using else None, "day": summary_dict(row, emp) if row else None})
     return out
 
 
