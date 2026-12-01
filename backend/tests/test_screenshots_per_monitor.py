@@ -195,19 +195,38 @@ async def test_a_retention_for_one_department_never_loses_a_saved_number(app_cli
     assert await _summary(db, day) == 48
 
 
-async def test_the_same_picture_twice_at_the_same_moment_is_stored_once(app_client, db):
-    import asyncio
+async def test_the_same_picture_again_while_the_first_is_processed_is_stored_once(app_client, db, monkeypatch):
+    """Really at once only Postgres can decide (SQLite has no row locks); here the second one comes in between."""
+    from app.core import db as dbmod
+    from app.models import Device
+    from app.services import screenshots
+
+    _, dev, reg = await _setup(app_client)
+    at, before, real, seen = ago(5), _files(), screenshots.asyncio.to_thread, []
+
+    async def meanwhile(*a):
+        size = await real(*a)
+        seen.append(1)
+        if len(seen) == 1:  # the first picture is processed, not stored yet
+            async with dbmod.session_factory()() as other:
+                await screenshots.store_screenshot(other, await other.get(Device, reg["device_id"]), at, 2, _jpeg(), 1)
+        return size
+
+    monkeypatch.setattr(screenshots.asyncio, "to_thread", meanwhile)
+    await _shot(app_client, dev, at, monitor="1")
+    assert len(seen) == 2
+    rows = (await db.scalars(select(Screenshot))).all()
+    assert len(rows) == 1
+    assert _files() - before == {rows[0].storage_path, rows[0].thumb_path}  # nothing left over
+
+
+def _files() -> set[str]:
     from pathlib import Path
 
     from app.core.settings import get_settings
 
-    _, dev, _ = await _setup(app_client)
-    at = ago(5)
-    before = len(list(Path(get_settings().screenshot_dir).rglob("*.enc")))
-    got = await asyncio.gather(*[_shot(app_client, dev, at, monitor="1") for _ in range(4)])
-    assert len({g["id"] for g in got}) == 1
-    assert len((await db.scalars(select(Screenshot))).all()) == 1
-    assert len(list(Path(get_settings().screenshot_dir).rglob("*.enc"))) - before == 2  # picture and thumbnail, no leftovers
+    base = Path(get_settings().screenshot_dir)
+    return {f.relative_to(base).as_posix() for f in base.rglob("*.enc")}
 
 
 async def test_a_break_recorded_while_the_picture_is_processed_wins(app_client, db, monkeypatch):
