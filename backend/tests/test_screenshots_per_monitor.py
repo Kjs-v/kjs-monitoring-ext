@@ -1,0 +1,125 @@
+"""tracking.screenshot_per_monitor: one picture per monitor, the same moment."""
+
+import io
+from datetime import timedelta
+
+import pytest
+from PIL import Image
+from sqlalchemy import select
+
+from app.core.runtime_config import get_runtime_config
+from app.models import Screenshot
+from tests.conftest import CRM_HEADERS, ago, crm_event, enroll, make_admin, now, seed_people
+
+
+def _jpeg(width=2560, height=1440) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), "navy").save(out, "JPEG")
+    return out.getvalue()
+
+
+async def _setup(client):
+    await seed_people(client)
+    owner = await make_admin(client)
+    dev, reg = await enroll(client, owner)
+    await crm_event(client, "EMP-1", "punch_in", ago(60))
+    return owner, dev, reg
+
+
+async def _shot(client, dev, at, want=200, **form):
+    r = await client.post(
+        "/api/agent/screenshots",
+        headers=dev,
+        data={"taken_at": at.isoformat(), "monitor_count": "2", **form},
+        files={"file": ("s.jpg", _jpeg(), "image/jpeg")},
+    )
+    assert r.status_code == want, r.text
+    return r.json()
+
+
+def _day():
+    return ago(1).astimezone(get_runtime_config().config.tz).date().isoformat()
+
+
+async def test_off_unless_configured_and_15_days(app_client):
+    _, _, reg = await _setup(app_client)
+    assert reg["config"]["tracking"]["screenshot_per_monitor"] is False
+    assert get_runtime_config().config.retention.screenshots_days == 15
+
+
+async def test_one_moment_on_two_monitors_is_two_readable_pictures_but_one_in_reports(app_client):
+    owner, dev, _ = await _setup(app_client)
+    first, second = ago(20), ago(10)
+    for at, monitor in ((second, "2"), (first, "2"), (first, "1"), (second, "1")):
+        assert (await _shot(app_client, dev, at, monitor=monitor))["stored"]
+    params = {"employee_id": "EMP-1", "date": _day()}
+    shots = (await app_client.get("/api/admin/screenshots", headers=owner, params=params)).json()["screenshots"]
+    assert [(s["monitor"], s["monitor_count"]) for s in shots] == [(1, 2), (2, 2), (1, 2), (2, 2)]
+    img = Image.open(io.BytesIO((await app_client.get(shots[1]["full_url"])).content))
+    assert img.width == 1920  # each monitor has the full width, not half of it
+    r = await app_client.get("/api/admin/reports/daily", headers=owner, params=params)
+    assert r.json()["screenshot_count"] == 2
+
+
+async def test_an_older_agent_still_sends_all_monitors_in_one(app_client, db):
+    owner, dev, _ = await _setup(app_client)
+    await _shot(app_client, dev, ago(5))
+    assert (await db.scalar(select(Screenshot))).monitor is None
+    params = {"employee_id": "EMP-1", "date": _day()}
+    assert (await app_client.get("/api/admin/screenshots", headers=owner, params=params)).json()["screenshots"][0]["monitor"] is None
+
+
+async def test_the_crm_gets_the_monitor_too(app_client):
+    _, dev, _ = await _setup(app_client)
+    await make_admin(app_client, role="hr", email="hr@test.local", crm_employee_id="HR-1")
+    await _shot(app_client, dev, ago(5), monitor="2")
+    r = await app_client.get(
+        "/api/crm/screenshots", headers={**CRM_HEADERS, "X-Actor": "HR-1"}, params={"employee_id": "EMP-1", "date": _day()}
+    )
+    assert [s["monitor"] for s in r.json()["screenshots"]] == [2]
+
+
+@pytest.mark.parametrize("bad", ["0", "17", "-1", "²", "1e300", "a", "1.5", "|"])
+async def test_odd_monitor_numbers_are_refused(app_client, db, bad):
+    _, dev, _ = await _setup(app_client)
+    await _shot(app_client, dev, ago(5), want=422, monitor=bad)
+    assert await db.scalar(select(Screenshot)) is None
+
+
+async def test_limits_16_and_1(app_client):
+    _, dev, _ = await _setup(app_client)
+    for n in ("1", "16"):
+        assert (await _shot(app_client, dev, ago(5), monitor=n))["stored"]
+
+
+async def test_old_pictures_go_after_screenshots_days_with_their_files(app_client, db, tmp_path):
+    from pathlib import Path
+
+    from app.core.settings import get_settings
+    from app.jobs import job_purge
+
+    _, dev, _ = await _setup(app_client)
+    for m in ("1", "2"):
+        await _shot(app_client, dev, ago(5), monitor=m)
+    old, new = (await db.scalars(select(Screenshot).order_by(Screenshot.monitor))).all()
+    old.taken_at, new.taken_at = now() - timedelta(days=15, minutes=5), now() - timedelta(days=14, hours=23)
+    gone, kept, kept_id = old.storage_path, new.storage_path, new.id
+    await db.commit()
+    await job_purge()
+    db.expire_all()
+    assert [s.id for s in (await db.scalars(select(Screenshot))).all()] == [kept_id]
+    base = Path(get_settings().screenshot_dir)
+    assert not (base / gone).exists() and (base / kept).exists()
+
+
+@pytest.mark.parametrize("bad", ['"yes"', "1", "null", '"²"', "[]"])
+async def test_odd_settings_are_refused_and_the_old_config_stays(app_client, config_path, bad):
+    good = config_path.read_text(encoding="utf-8")
+    assert "screenshot_per_monitor: false" in good
+    before = get_runtime_config().config
+    config_path.write_text(good.replace("screenshot_per_monitor: false", f"screenshot_per_monitor: {bad}"), encoding="utf-8")
+    try:
+        get_runtime_config().load()
+    except Exception:  # noqa: BLE001  (refused either way; what counts is the config in use)
+        pass
+    assert get_runtime_config().config == before

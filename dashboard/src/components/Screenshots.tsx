@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import type { Shot } from "../api";
 import { time } from "../lib/format";
 
+const screenName = (s: Shot) => (s.monitor ? `screen ${s.monitor} of ${s.monitor_count}` : `${s.monitor_count} screens`);
+
 /** Thumbnail strip + full-screen viewer (← → to move, Esc to close). Signed URLs expire after 10 min; reload the page to renew. */
 export function Screenshots({ shots }: { shots: Shot[] }) {
   const [open, setOpen] = useState<number | null>(null);
@@ -31,7 +33,7 @@ export function Screenshots({ shots }: { shots: Shot[] }) {
             />
             <div className="mt-1 text-xs text-slate-500">
               {time(s.taken_at)}
-              {s.monitor_count > 1 && <span className="text-slate-400"> · {s.monitor_count} screens</span>}
+              {s.monitor_count > 1 && <span className="text-slate-400"> · {screenName(s)}</span>}
             </div>
           </button>
         ))}
@@ -40,7 +42,8 @@ export function Screenshots({ shots }: { shots: Shot[] }) {
         <div className="fixed inset-0 z-50 flex flex-col bg-black/90" onClick={close}>
           <div className="flex items-center justify-between px-4 py-2 text-sm text-white" onClick={(e) => e.stopPropagation()}>
             <span>
-              {time(shots[open].taken_at)} · {open + 1} / {shots.length}
+              {time(shots[open].taken_at)} · {shots[open].monitor_count > 1 && `${screenName(shots[open])} · `}
+              {open + 1} / {shots.length}
             </span>
             <div className="flex gap-2">
               <button className="btn bg-white/10 text-white hover:bg-white/20" disabled={open === 0} onClick={() => setOpen(open - 1)}>

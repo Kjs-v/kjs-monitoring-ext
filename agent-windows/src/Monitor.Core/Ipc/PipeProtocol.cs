@@ -10,7 +10,7 @@ public static class PipeTypes
     public const string Hello = "hello";            // role: "tray" | "native"
     public const string Events = "events";          // events[]
     public const string OpenItems = "open_items";   // open_items[]
-    public const string Screenshot = "screenshot";  // taken_at, monitor_count, image_base64
+    public const string Screenshot = "screenshot";  // taken_at, monitor_count, monitor, image_base64
     public const string UnlockRequest = "unlock.request"; // reason_code, reason_text
     public const string Lid = "lid";                // lid_open, at
     public const string Idle = "idle";              // at = when the idle time began
@@ -67,6 +67,8 @@ public sealed class PipeMessage
     // screenshot
     public DateTimeOffset? TakenAt { get; set; }
     public int? MonitorCount { get; set; }
+    /// <summary>1 = first monitor; null = all monitors in this picture.</summary>
+    public int? Monitor { get; set; }
     public string? ImageBase64 { get; set; }
 
     // unlock.request

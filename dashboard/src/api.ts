@@ -61,6 +61,8 @@ export interface Shot {
   id: string;
   taken_at: string;
   monitor_count: number;
+  /** 1 = first monitor; null = all monitors in this picture */
+  monitor: number | null;
   size_kb: number;
   thumb_url: string;
   full_url: string;

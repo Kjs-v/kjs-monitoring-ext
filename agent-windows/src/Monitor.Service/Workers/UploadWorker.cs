@@ -84,7 +84,7 @@ public sealed class UploadWorker(
             }
             try
             {
-                var res = await runtime.Api!.PostScreenshotAsync(shot.TakenAt, shot.MonitorCount, data, ct);
+                var res = await runtime.Api!.PostScreenshotAsync(shot.TakenAt, shot.MonitorCount, shot.Monitor, data, ct);
                 if (!res.Stored) log.LogInformation("Screenshot not stored by server: {Reason}", res.Reason);
             }
             catch (ApiException e) when (!e.IsRetryable && !e.IsUnauthorized)

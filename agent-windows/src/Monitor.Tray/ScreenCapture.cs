@@ -7,7 +7,8 @@ using Monitor.Core.Tracking;
 namespace Monitor.Tray;
 
 /// <summary>
-/// Captures all monitors as one image every tracking.screenshot_interval_min (± jitter) while tracking.
+/// Captures all monitors every tracking.screenshot_interval_min (± jitter) while tracking: as one image, or with
+/// tracking.screenshot_per_monitor each as its own.
 /// Sent as JPEG; the server re-encodes to WebP, makes the thumbnail and encrypts it.
 /// </summary>
 internal sealed class ScreenCapture : IDisposable
@@ -40,15 +41,21 @@ internal sealed class ScreenCapture : IDisposable
                 if (!schedule.Due(DateTime.UtcNow, tracking && t.Enabled && t.ScreenshotEnabled && _pipe.Connected, interval, jitter))
                     continue;
                 schedule.Failed(DateTime.UtcNow); // until it worked
-                var (jpeg, monitors) = Capture(t.ScreenshotMaxWidth, t.ScreenshotQuality);
-                var sent = await _pipe.TrySendAsync(new PipeMessage
-                {
-                    Type = PipeTypes.Screenshot,
-                    TakenAt = DateTimeOffset.UtcNow,
-                    MonitorCount = monitors,
-                    ImageBase64 = Convert.ToBase64String(jpeg),
-                });
-                if (!sent) continue;
+                var shots = t.ScreenshotPerMonitor
+                    ? CaptureEach(t.ScreenshotMaxWidth, t.ScreenshotQuality)
+                    : [(null, Capture(SystemInformation.VirtualScreen, t.ScreenshotMaxWidth, t.ScreenshotQuality))];
+                var takenAt = DateTimeOffset.UtcNow; // the same for all: one moment
+                var sent = false;
+                foreach (var (monitor, jpeg) in shots)
+                    sent |= await _pipe.TrySendAsync(new PipeMessage
+                    {
+                        Type = PipeTypes.Screenshot,
+                        TakenAt = takenAt,
+                        MonitorCount = Screen.AllScreens.Length,
+                        Monitor = monitor,
+                        ImageBase64 = Convert.ToBase64String(jpeg),
+                    });
+                if (!sent) continue; // nothing arrived: tried again soon; a part did: not twice
                 schedule.Taken(DateTime.UtcNow, interval, jitter);
                 lastError = null;
             }
@@ -60,9 +67,28 @@ internal sealed class ScreenCapture : IDisposable
         }
     }
 
-    internal static (byte[] Jpeg, int Monitors) Capture(int maxWidth, int quality)
+    /// <summary>The main monitor first, then from left to right. One that can't be read does not cost the others.</summary>
+    internal static List<(int? Monitor, byte[] Jpeg)> CaptureEach(int maxWidth, int quality)
     {
-        var bounds = SystemInformation.VirtualScreen;
+        var list = new List<(int?, byte[])>();
+        Exception? error = null;
+        var screens = Screen.AllScreens.OrderByDescending(s => s.Primary).ThenBy(s => s.Bounds.Left).ThenBy(s => s.Bounds.Top).Take(16);
+        var n = 0;
+        foreach (var s in screens)
+        {
+            n++;
+            try { list.Add((n, Capture(s.Bounds, maxWidth, quality))); }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or ArgumentException or System.Runtime.InteropServices.ExternalException)
+            {
+                error = e;
+            }
+        }
+        if (list.Count == 0) throw error ?? new InvalidOperationException("no monitor");
+        return list;
+    }
+
+    internal static byte[] Capture(Rectangle bounds, int maxWidth, int quality)
+    {
         using var full = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
         using (var g = Graphics.FromImage(full))
             g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
@@ -83,7 +109,7 @@ internal sealed class ScreenCapture : IDisposable
             ps.Param[0] = new EncoderParameter(Encoder.Quality, (long)Math.Clamp(quality, 1, 100));
             using var ms = new MemoryStream();
             output.Save(ms, codec, ps);
-            return (ms.ToArray(), Screen.AllScreens.Length);
+            return ms.ToArray();
         }
         finally
         {

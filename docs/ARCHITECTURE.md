@@ -304,7 +304,8 @@ sequenceDiagram
 1. Tray captures all monitors → JPEG (`tracking.screenshot_quality`) → service queues it in SQLite → uploads `POST /api/agent/screenshots`.
 2. Server stores it **only if `taken_at` is inside working time**, downscales to `tracking.screenshot_max_width`, makes a 320 px thumbnail, encrypts both (AES-256-GCM) under `/data/screenshots/YYYY/MM/DD/<device>/`.
 3. Dashboard lists them with **signed URLs** valid 10 min; each listing is written to the audit log.
-4. Deleted after `retention.screenshots_days` (default 30).
+4. Deleted after `retention.screenshots_days` (default 15).
+5. With `tracking.screenshot_per_monitor` each monitor is its own picture with the same `taken_at`; reports count moments, not pictures.
 
 ### 5.4 Enrollment
 

@@ -79,7 +79,7 @@ async def build_daily_summary(db: AsyncSession, employee: Employee, day: date) -
         ).all()
         shots = (
             await db.scalar(
-                select(func.count())
+                select(func.count(Screenshot.taken_at.distinct()))
                 .select_from(Screenshot)
                 .where(Screenshot.device_id.in_(device_ids), Screenshot.taken_at >= start, Screenshot.taken_at < end)
             )

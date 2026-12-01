@@ -37,6 +37,7 @@ class TrackingConfig(_Strict):
     screenshot_jitter_sec: int = Field(30, ge=0, le=600)
     screenshot_quality: int = Field(70, ge=1, le=100)
     screenshot_max_width: int = Field(1920, ge=320, le=7680)
+    screenshot_per_monitor: bool = Field(False, strict=True)  # one picture per monitor, not all in one
     activity_sample_sec: int = Field(10, ge=1, le=300)
     activity_batch_sec: int = Field(120, ge=10, le=3600)
     record_links: bool = False  # also record page links (without login, ?query and #fragment)
@@ -90,7 +91,7 @@ class AlertsConfig(_Strict):
 
 
 class RetentionConfig(_Strict):
-    screenshots_days: int = Field(30, ge=1, le=3650)
+    screenshots_days: int = Field(15, ge=1, le=3650)
     activity_days: int = Field(365, ge=1, le=3650)
     open_items_days: int = Field(90, ge=1, le=3650)
     audit_days: int = Field(730, ge=1, le=3650)

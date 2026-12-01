@@ -122,6 +122,7 @@ async def post_open_items(body: OpenItemsIn, device: Device = Depends(get_device
 async def post_screenshot(
     taken_at: datetime = Form(...),
     monitor_count: int = Form(1),
+    monitor: int | None = Form(None, ge=1, le=16),
     file: UploadFile = File(...),
     device: Device = Depends(get_device),
     db: AsyncSession = DB,
@@ -135,7 +136,7 @@ async def post_screenshot(
     if len(data) > limit:
         raise HTTPException(413, "file too large")
     try:
-        shot = await store_screenshot(db, device, taken_at, monitor_count, data)
+        shot = await store_screenshot(db, device, taken_at, monitor_count, data, monitor)
     except ScreenshotRejected as e:
         raise HTTPException(422, str(e)) from e
     if shot is None:

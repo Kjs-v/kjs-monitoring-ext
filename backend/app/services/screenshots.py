@@ -57,7 +57,7 @@ def _encode(img: Image.Image, quality: int) -> bytes:
 
 
 async def store_screenshot(
-    db: AsyncSession, device: Device, taken_at: datetime, monitor_count: int, data: bytes
+    db: AsyncSession, device: Device, taken_at: datetime, monitor_count: int, data: bytes, monitor: int | None = None
 ) -> Screenshot | None:
     """Returns None (and stores nothing) if taken outside working time."""
     s = get_settings()
@@ -95,6 +95,7 @@ async def store_screenshot(
         storage_path=full_rel.as_posix(),
         thumb_path=thumb_rel.as_posix(),
         monitor_count=max(1, min(monitor_count, 16)),
+        monitor=monitor,
         size_kb=max(1, full_len // 1024),
     )
     db.add(shot)

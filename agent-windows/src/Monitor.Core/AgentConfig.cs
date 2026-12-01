@@ -25,6 +25,7 @@ public sealed class TrackingConfig
     public int ScreenshotJitterSec { get; set; } = 30;
     public int ScreenshotQuality { get; set; } = 70;
     public int ScreenshotMaxWidth { get; set; } = 1920;
+    public bool ScreenshotPerMonitor { get; set; }
     public int ActivitySampleSec { get; set; } = 10;
     public int ActivityBatchSec { get; set; } = 120;
     public bool RecordLinks { get; set; }
