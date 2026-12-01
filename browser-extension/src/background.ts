@@ -75,7 +75,7 @@ function scanSoon(): void {
 }
 
 function sendOpen(): void {
-  if (!port) return;
+  if (!port || !agentConnected) return; // sent once the agent is back
   lastOpenSend = Date.now();
   const items = openTabs.take();
   for (let i = 0; i < items.length; i += MAX_PER_MESSAGE) {

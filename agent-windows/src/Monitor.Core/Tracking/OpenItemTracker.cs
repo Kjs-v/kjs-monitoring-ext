@@ -13,7 +13,7 @@ public readonly record struct SeenItem(string Kind, string Item, string App, str
 public sealed class OpenItemTracker
 {
     /// <summary>A title that changes all the time (a timer, a progress bar) must not become thousands of items.</summary>
-    public const int MaxTitlesPerItem = 20;
+    public const int MaxTitlesPerHour = 120;
     public const int MaxClosed = 2000;
     private static readonly TimeSpan MaxPause = TimeSpan.FromSeconds(90);
 
@@ -27,7 +27,7 @@ public sealed class OpenItemTracker
     private readonly Dictionary<(string Kind, string Item), int> _titles = [];
     private readonly List<Span> _closed = [];
     private List<OpenItemDto> _unsent = [];
-    private DateTimeOffset _last;
+    private DateTimeOffset _last, _titlesSince;
 
     public int OpenCount => _open.Count;
 
@@ -35,6 +35,11 @@ public sealed class OpenItemTracker
     {
         if (now < _last || now - _last > MaxPause) CloseAll();
         _last = now;
+        if (now < _titlesSince || now - _titlesSince >= TimeSpan.FromHours(1))
+        {
+            _titles.Clear();
+            _titlesSince = now;
+        }
         var current = new HashSet<SeenItem>();
         foreach (var raw in seen)
         {
@@ -43,8 +48,8 @@ public sealed class OpenItemTracker
             {
                 var key = (s.Kind, s.Item);
                 var n = _titles.GetValueOrDefault(key);
-                // Too many titles for one window since the last upload: the one open now stays.
-                if (n >= MaxTitlesPerItem && _open.Keys.Any(o => o.Kind == s.Kind && o.Item == s.Item && current.Add(o))) continue;
+                // Too many titles for one window this hour: the one open now stays.
+                if (n >= MaxTitlesPerHour && _open.Keys.Any(o => o.Kind == s.Kind && o.Item == s.Item && current.Add(o))) continue;
                 _titles[key] = n + 1;
                 _open[s] = new Span { Seen = s, Start = now, End = now };
             }
@@ -76,7 +81,6 @@ public sealed class OpenItemTracker
         })).ToList();
         _unsent = [];
         _closed.Clear();
-        _titles.Clear();
         return list;
     }
 
