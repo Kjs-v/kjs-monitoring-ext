@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from fnmatch import fnmatch
@@ -46,6 +47,18 @@ def clean_link(url: str | None) -> str | None:
         return f"{u.scheme}://{host}{f':{u.port}' if u.port else ''}{u.path}"[:1000]
     except ValueError:
         return None
+
+
+# A page that has no title (yet) shows its address as title.
+_ADDRESS = re.compile(r"(?<![\w.-])((?:https?://)?(?:localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8})(?::\d{1,5})?(?:/[^\s?#]*)?)[?#]\S+")
+
+
+def clean_title(title: str | None, limit: int) -> str | None:
+    """Never what follows ? or # of an address in a title: it can hold a password-reset key (as in clean_link)."""
+    title = (title or "")[: limit * 2]
+    if "?" in title or "#" in title:
+        title = _ADDRESS.sub(r"\1", title)
+    return title[:limit] or None
 
 
 @dataclass
@@ -110,7 +123,7 @@ async def ingest_events(db: AsyncSession, device: Device, events: list[IncomingE
                     ended_at=t,
                     source=e.source,
                     app_name=app_name,
-                    window_title=(e.window_title or None) and e.window_title[:500],
+                    window_title=clean_title(e.window_title, 500),
                     domain=domain,
                     url=url,
                     is_idle=e.is_idle,

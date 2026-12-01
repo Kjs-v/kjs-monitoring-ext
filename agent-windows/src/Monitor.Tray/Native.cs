@@ -73,14 +73,20 @@ internal static class Native
             var type = Type.GetTypeFromCLSID(new Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a"));
             return type is null ? null : Activator.CreateInstance(type) as IVirtualDesktopManager;
         }
-        catch (COMException) { return null; }
+        catch (Exception) { return null; } // whatever is wrong with that Windows: the tray must go on
     });
 
     /// <summary>A hidden store app is on no desktop, or on the one in front; only a real window is on another one.</summary>
-    private static bool OnAnotherDesktop(IntPtr hwnd) =>
-        Desktops.Value is { } d
-        && d.IsWindowOnCurrentVirtualDesktop(hwnd, out var current) == 0 && !current
-        && d.GetWindowDesktopId(hwnd, out var id) == 0 && id != Guid.Empty;
+    private static bool OnAnotherDesktop(IntPtr hwnd)
+    {
+        try
+        {
+            return Desktops.Value is { } d
+                && d.IsWindowOnCurrentVirtualDesktop(hwnd, out var current) == 0 && !current
+                && d.GetWindowDesktopId(hwnd, out var id) == 0 && id != Guid.Empty;
+        }
+        catch (Exception) { return false; } // never through the Windows call that asks (EnumWindows): that would end the tray
+    }
 
     private const uint GW_OWNER = 4;
 
