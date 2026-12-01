@@ -148,7 +148,7 @@ public sealed class TrayHub : BackgroundService
             case PipeTypes.Events when msg.Events is { Count: > 0 }:
                 if (!_runtime.Tracking) return;
                 var source = client.Role == "native" ? "web" : "app";
-                var events = msg.Events.Where(e => e.Source == source && e.EndedAt > e.StartedAt)
+                var events = msg.Events.Where(e => e is not null && e.Source == source && e.EndedAt > e.StartedAt)
                     .Take(5000)
                     .Select(e => new ActivityEvent
                     {
@@ -169,7 +169,7 @@ public sealed class TrayHub : BackgroundService
                 var cfg = _runtime.Config.Tracking;
                 if (!_runtime.Enrolled || !cfg.Enabled || !cfg.OpenItemsEnabled) return;
                 var kind = client.Role == "native" ? "tab" : "window";
-                _openItems.Add(opened.Where(i => i.Kind == kind && i.EndedAt > i.StartedAt).Take(2000).Select(i => new OpenItemDto
+                _openItems.Add(opened.Where(i => i is not null && i.Kind == kind && i.EndedAt > i.StartedAt).Take(2000).Select(i => new OpenItemDto
                 {
                     Kind = kind,
                     Item = Cap(i.Item, 200) ?? "",
