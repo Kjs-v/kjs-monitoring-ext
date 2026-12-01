@@ -72,6 +72,21 @@ public sealed class AgentRuntime
         }
     }
 
+    /// <summary>Count idle time towards a lock: while tracking, or with idle_lock_always in every state. Never when
+    /// already locked, and never when nobody could approve an unlock (not enrolled, removed).</summary>
+    public bool IdleLockOn
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (!Enrolled || _revoked || _localCheck || _state == DeviceStates.Locked) return false;
+                var cfg = _config.Lock;
+                return cfg.Enabled && cfg.IdleLockMin > 0 && (cfg.IdleLockAlways || Tracking);
+            }
+        }
+    }
+
     public LockScreenInfo? LockScreen
     {
         get
@@ -101,6 +116,7 @@ public sealed class AgentRuntime
         Type = PipeTypes.Status,
         State = State,
         Tracking = Tracking,
+        IdleLock = IdleLockOn,
         Config = Config,
         LockScreen = LockScreen,
     };
@@ -226,14 +242,25 @@ public sealed class AgentRuntime
         if (changed) Changed?.Invoke();
     }
 
+    /// <summary>The server refused the token (401 only). Nobody can approve an unlock for a removed laptop, so it is
+    /// never left locked. A refusal by mistake locks again with the next state from the server.</summary>
     public void SetRevoked(bool revoked)
     {
         bool changed;
-        lock (_gate) { changed = _revoked != revoked; _revoked = revoked; }
+        lock (_gate)
+        {
+            changed = _revoked != revoked;
+            _revoked = revoked;
+            if (changed && revoked)
+            {
+                _localCheck = false;
+                SetStateLocked(DeviceStates.OffDuty, null);
+            }
+        }
         if (changed)
         {
             _log.LogWarning(revoked ? "Device token rejected by server (revoked?). Tracking stopped." : "Device token accepted again.");
-            Changed?.Invoke();
+            Persist();
         }
     }
 

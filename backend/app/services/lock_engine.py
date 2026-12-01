@@ -93,21 +93,22 @@ async def evaluate_gap(
     if raw_gap <= limit:
         return LockDecision("none", None, 0.0, "below_threshold")
 
+    always = idle and cfg.lock.idle_lock_always  # only the idle time decides
     # Make sure breaks / punch-outs during the gap are known before deciding.
     fresh = await refresh_employee(db, crm, emp, closed_at - timedelta(hours=12), reopened_at)
-    if not fresh and not cfg.lock.lock_when_crm_unreachable:
+    if not fresh and not always and not cfg.lock.lock_when_crm_unreachable:
         log.warning("Skipping lock for device %s: CRM unreachable", device.id)
         return LockDecision("none", None, 0.0, "crm_unreachable")
 
     gap = round(minutes_in(await working_intervals(db, emp, closed_at, reopened_at)), 1)
-    if gap <= limit:
+    if gap <= limit and not always:
         return LockDecision("none", None, gap, "gap_outside_working_time")
 
     await db.refresh(device)
     if device.revoked_at is not None:  # removed while we waited for the CRM: it could never ask to unlock
         return LockDecision("none", None, gap, "revoked")
     current = await attendance_state(db, emp, now)
-    if current != DeviceState.WORKING:
+    if current != DeviceState.WORKING and not always:
         # Not working right now (break / punched out): log the gap, don't lock.
         le = LockEvent(
             device_id=device.id, closed_at=closed_at, reopened_at=reopened_at, working_gap_min=gap, status=LockStatus.RECORDED

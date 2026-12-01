@@ -1,17 +1,24 @@
 namespace Monitor.Core.Tracking;
 
 /// <summary>
-/// No mouse or keyboard input for lock.idle_lock_min of working time. Time before tracking started (off duty, a
-/// break, the lock screen) never counts: ending a break or an approved unlock starts a fresh count.
+/// No mouse or keyboard input for lock.idle_lock_min while counting is on (AgentRuntime.IdleLockOn). Time before
+/// that (a lock screen; off duty and breaks without idle_lock_always) never counts, and neither does sleep: an
+/// approved unlock, ending a break and waking up start a fresh count.
 /// </summary>
 public sealed class IdleLockRule
 {
+    /// <summary>Longer than this between two checks (or a clock set back): the laptop slept.</summary>
+    private static readonly TimeSpan MaxPause = TimeSpan.FromSeconds(90);
+
     private DateTimeOffset? _countFrom;
+    private DateTimeOffset _lastCheck;
 
     /// <returns>When the idle time began, if the laptop must be locked now; otherwise null.</returns>
-    public DateTimeOffset? Check(DateTimeOffset now, bool tracking, TimeSpan idle, LockConfig cfg)
+    public DateTimeOffset? Check(DateTimeOffset now, bool counting, TimeSpan idle, LockConfig cfg)
     {
-        if (!tracking || !cfg.Enabled || cfg.IdleLockMin <= 0)
+        if (now - _lastCheck > MaxPause || now < _lastCheck) _countFrom = null;
+        _lastCheck = now;
+        if (!counting || !cfg.Enabled || cfg.IdleLockMin <= 0)
         {
             _countFrom = null;
             return null;

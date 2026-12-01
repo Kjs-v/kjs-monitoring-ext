@@ -76,7 +76,7 @@ public sealed class GapWorker(
         lock (_gate)
         {
             var cfg = runtime.Config.Lock;
-            if (!runtime.Tracking || !cfg.Enabled || cfg.IdleLockMin <= 0) return;
+            if (!runtime.IdleLockOn) return;
             if (GapRules.Trim(since, now, store.GetTime("last_gap_end")) is not { } gap) return;
             if ((gap.ReopenedAt - gap.ClosedAt).TotalMinutes < cfg.IdleLockMin) return;
             store.SetTime("last_gap_end", gap.ReopenedAt);

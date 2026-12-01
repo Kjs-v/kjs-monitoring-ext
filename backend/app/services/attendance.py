@@ -156,7 +156,8 @@ async def refresh_device_states(db: AsyncSession, employee_ids: Iterable[int]) -
             if dev.revoked_at is not None:
                 continue
             if dev.state == DeviceState.LOCKED:
-                if desired == DeviceState.OFF_DUTY and cfg.lock.release_on_punch_out:
+                # with idle_lock_always a laptop also locks off duty: the next refresh must not open it again
+                if desired == DeviceState.OFF_DUTY and cfg.lock.release_on_punch_out and not cfg.lock.idle_lock_always:
                     await release_locks(db, dev, now)
                     dev.state = DeviceState.OFF_DUTY
                     changed.append(dev)

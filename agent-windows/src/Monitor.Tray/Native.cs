@@ -49,6 +49,12 @@ internal static class Native
     [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? name);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
+
+    private static readonly uint OwnSession = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+
+    /// <summary>This Windows user is the one at the screen (the service starts the tray only there).</summary>
+    public static bool IsActiveSession() => WTSGetActiveConsoleSessionId() == OwnSession;
 
     /// <summary>Time since the last keyboard/mouse input (no key data is read).</summary>
     public static TimeSpan IdleTime()
