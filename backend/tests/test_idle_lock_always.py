@@ -1,5 +1,7 @@
 """lock.idle_lock_always: no mouse or keyboard for idle_lock_min locks, whatever else is going on."""
 
+import json
+
 import httpx
 import pytest
 from sqlalchemy import select
@@ -170,7 +172,9 @@ async def test_an_odd_crm_change_never_stops_the_lock(app_client, monkeypatch, c
     _always(monkeypatch)
     good = {"id": "x1", "employee_id": "EMP-1", "event": "leave", "at": ago(1).isoformat(), "break_type": None}
     answer = {"changes": [{**good, **change}]}
-    client = CrmApiClient("http://crm", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=answer)))
+    client = CrmApiClient(
+        "http://crm", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, text=json.dumps(answer)))
+    )
     if change:  # Postgres refuses these; SQLite does not, so check that they never get that far
         with pytest.raises(CrmError):
             await client.attendance_for("EMP-1", ago(60), now())
