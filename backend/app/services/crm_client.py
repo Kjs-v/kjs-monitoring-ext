@@ -7,6 +7,7 @@ CRM_MODE=fake -> FakeCrmClient (in-memory; for development and tests)
 
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -15,6 +16,8 @@ from typing import Literal, Protocol
 import httpx
 
 from app.core.settings import get_settings
+
+log = logging.getLogger(__name__)
 
 EventType = Literal["punch_in", "punch_out", "break_start", "break_end", "leave"]
 
@@ -76,6 +79,7 @@ def _checked(value: object, limit: int) -> str:
     """What the crm_events columns can hold (Postgres has no NUL and refuses longer texts)."""
     if not isinstance(value, str) or not 0 < len(value) <= limit or "\x00" in value:
         raise ValueError(f"not a text of 1-{limit} characters: {value!r:.80}")
+    value.encode("utf-8")  # half an emoji: UnicodeEncodeError is a ValueError
     return value
 
 
@@ -89,14 +93,26 @@ def _checked_change(item: dict) -> AttendanceChange:
     return ch
 
 
-def _parse_changes(data: object) -> list[AttendanceChange]:
-    """A wrong answer is a CRM failure like any other, never a crash (a lock report would be retried for ever)."""
+WRONG = (KeyError, TypeError, ValueError, AttributeError, OverflowError, CrmError)
+
+
+def _parse_changes(data: object, skip_wrong: bool = False) -> list[AttendanceChange]:
+    """A wrong answer is a CRM failure like any other, never a crash (a lock report would be retried for ever).
+    `skip_wrong`: the feed for everyone goes on without the wrong event, or it would stop at it for good."""
     if not isinstance(data, dict):
         raise CrmError("CRM answered without an object")
-    try:
-        return [_checked_change(c) for c in data.get("changes", [])]
-    except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as e:
-        raise CrmError(f"CRM answered with a wrong change: {e!r}") from e
+    items = data.get("changes", [])
+    if not isinstance(items, list):
+        raise CrmError("CRM answered without a list of changes")
+    changes = []
+    for item in items:
+        try:
+            changes.append(_checked_change(item))
+        except WRONG as e:
+            if not skip_wrong:
+                raise CrmError(f"CRM answered with a wrong change: {e!r}") from e
+            log.warning("CRM event skipped: %r", e)
+    return changes
 
 
 def parse_employee(e: dict) -> CrmEmployee:
@@ -132,13 +148,13 @@ class CrmApiClient:
             r = await self._client.get(path, params=params)
             r.raise_for_status()
             return r.json()
-        except (httpx.HTTPError, ValueError) as e:
+        except (httpx.HTTPError, ValueError, RecursionError) as e:
             raise CrmError(f"GET {path} failed: {e}") from e
 
     async def attendance_changes(self, cursor: str | None) -> AttendanceBatch:
         since = cursor or (datetime.now(UTC) - timedelta(days=1)).isoformat()
         data = await self._get("/api/attendance/changes", {"since": since})
-        changes = _parse_changes(data)
+        changes = _parse_changes(data, skip_wrong=True)
         assert isinstance(data, dict)
         return AttendanceBatch(changes=changes, cursor=data.get("server_time") or since)
 

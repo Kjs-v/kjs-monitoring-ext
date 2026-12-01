@@ -155,6 +155,7 @@ async def test_odd_values_are_refused_and_the_old_config_stays(app_client, confi
         {"event": ""},
         {"break_type": {}},
         {"break_type": "x" * 300},
+        {"break_type": "a\ud800"},
         {"break_type": "a\x00b"},
         {"id": "x" * 101},
         {"id": None},
@@ -209,3 +210,21 @@ async def test_approvers_see_the_whole_idle_time(app_client, monkeypatch, db):
     assert (alert.data["gap_min"], round(alert.data["total_min"])) == (0, 16)
     log = await db.scalar(select(AuditLog).where(AuditLog.action == "device_locked"))
     assert (log.data["gap_min"], round(log.data["total_min"])) == (0, 16)
+
+
+async def test_deeply_nested_crm_json_never_stops_the_lock(app_client, monkeypatch):
+    _, dev, _ = await _setup(app_client)
+    _always(monkeypatch)
+    text = '{"changes":' + "[" * 100_000 + "]" * 100_000 + "}"
+    set_crm_client(CrmApiClient("http://crm", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, text=text))))
+    assert (await _idle(app_client, dev, 16))["reason"] == "locked"
+
+
+async def test_one_odd_event_in_the_feed_never_stops_everyone_else():
+    good = {"id": "g1", "employee_id": "EMP-1", "event": "punch_in", "at": ago(1).isoformat()}
+    odd = [{**good, "employee_id": None}, {**good, "id": "x" * 101}, {**good, "at": "never"}, "x", {}]
+    answer = {"changes": [*odd, good], "server_time": "2026-12-01T10:00:00Z"}
+    client = CrmApiClient("http://crm", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=answer)))
+    batch = await client.attendance_changes(None)
+    assert [c.id for c in batch.changes] == ["g1"]
+    assert batch.cursor == "2026-12-01T10:00:00Z"
