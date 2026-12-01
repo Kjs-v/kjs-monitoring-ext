@@ -94,6 +94,17 @@ async def _using_now(db: AsyncSession, device_ids: list[int], browsers: set[str]
     return out
 
 
+def day_is_stale(row: DailySummary | None, person: dict[str, Any], day: date, today: date, now: datetime) -> bool:
+    """Must this person's numbers be built again? Only today's and yesterday's can still change."""
+    if not person["devices"]:
+        return False
+    age = now - row.updated_at if row else None
+    if day == today:
+        # Off duty, nothing new comes in: the 15-minute job's numbers are enough
+        return age is None or (age > SUMMARY_MAX_AGE and person["status"] != DeviceState.OFF_DUTY)
+    return day == today - timedelta(days=1) and (age is None or age > YESTERDAY_MAX_AGE)
+
+
 async def team_day(db: AsyncSession, day: date) -> list[dict[str, Any]]:
     """Everyone's live state and their numbers for one day, in one call (the CRM's team page). Numbers that can still
     change are built again when too old; an older day is read as saved (its raw data may be gone by now)."""
@@ -112,13 +123,7 @@ async def team_day(db: AsyncSession, day: date) -> list[dict[str, Any]]:
         if emp is None:  # left between the two reads
             continue
         row = rows.get(emp.id)
-        age = now - row.updated_at if row else None
-        if p["devices"] and day == today:
-            # Off duty, nothing new comes in: the 15-minute job's numbers are enough
-            stale = age is None or (age > SUMMARY_MAX_AGE and p["status"] != DeviceState.OFF_DUTY)
-        else:
-            stale = bool(p["devices"]) and day == today - timedelta(days=1) and (age is None or age > YESTERDAY_MAX_AGE)
-        if stale:
+        if day_is_stale(row, p, day, today, now):
             row = await build_daily_summary(db, emp, day)
         now_using = max((using[d["device_id"]] for d in p["devices"] if d["device_id"] in using), default=None)
         out.append({**p, "using": now_using[1] if now_using else None, "day": summary_dict(row, emp) if row else None})
@@ -199,8 +204,8 @@ async def unlock_requests(
 
 async def daily_report(db: AsyncSession, emp: Employee, day: date, rebuild: bool = True) -> dict:
     rc = get_runtime_config().config
-    if day < datetime.now(rc.tz).date() - timedelta(days=rc.retention.activity_days):
-        rebuild = False  # its activity is deleted: building it again would save an empty day over the real one
+    if day <= datetime.now(rc.tz).date() - timedelta(days=rc.retention.activity_days):
+        rebuild = False  # its activity is (partly) deleted: building it again would save an empty day over the real one
     row = await build_daily_summary(db, emp, day) if rebuild else await db.get(DailySummary, (emp.id, day.isoformat()))
     if row is None:
         row = await build_daily_summary(db, emp, day)
