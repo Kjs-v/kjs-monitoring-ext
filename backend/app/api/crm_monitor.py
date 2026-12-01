@@ -4,6 +4,7 @@ Reading needs the CRM's key (`X-Api-Key`); the CRM checks who may see whom. Scre
 something also need `X-Actor`: a person linked to an active owner / HR / IT account here, and are written to the audit log.
 """
 
+import logging
 import uuid
 from datetime import date, datetime, timedelta
 
@@ -39,6 +40,8 @@ from app.services.reports import build_daily_summary, day_bounds
 from app.services.screenshots import read_screenshot
 
 router = APIRouter(prefix="/api/crm", tags=["crm"], dependencies=[Depends(require_crm)])
+
+log = logging.getLogger(__name__)
 
 MAX_SPANS = 5000  # one person's day; a security limit
 SUMS = (
@@ -254,7 +257,10 @@ async def revoke(device_id: int, request: Request, admin: AdminUser = Full, db: 
             a.resolved_at = now
         audit(db, f"admin:{admin.id}", "revoke_device", f"device:{d.id}", ip=client_ip(request), data={"via": "crm"})
         await db.commit()
+    try:  # also when it was removed before: a message that got lost is sent again by clicking again
         await hub.send(d.id, await state_message(d))
+    except Exception:
+        log.exception("state message not sent to removed device %s", d.id)
     return {"ok": True}
 
 

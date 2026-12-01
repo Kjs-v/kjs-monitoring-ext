@@ -230,6 +230,23 @@ async def test_removing_a_laptop_closes_its_lock_and_alerts(app_client):
     assert not b["online"] and b["state"] == "OFF_DUTY"
 
 
+async def test_a_lost_unlock_message_is_sent_again(app_client, monkeypatch):
+    _, reg = await _setup(app_client)
+    path, sent = f"/api/crm/devices/{reg['device_id']}/revoke", []
+
+    async def down(*a):
+        raise ConnectionError("redis is down")
+
+    async def ok(device_id, message):
+        sent.append((device_id, message["state"]))
+
+    monkeypatch.setattr("app.api.crm_monitor.hub.send", down)
+    assert (await app_client.post(path, headers=OWNER)).status_code == 200  # removed all the same
+    monkeypatch.setattr("app.api.crm_monitor.hub.send", ok)
+    assert (await app_client.post(path, headers=OWNER)).status_code == 200
+    assert sent == [(reg["device_id"], "OFF_DUTY")]
+
+
 async def test_a_new_laptop_token(app_client):
     await _setup(app_client)
     body = {"crm_employee_id": "EMP-2"}
