@@ -72,13 +72,30 @@ def _parse_change(item: dict) -> AttendanceChange:
     )
 
 
+def _checked(value: object, limit: int) -> str:
+    """What the crm_events columns can hold (Postgres has no NUL and refuses longer texts)."""
+    if not isinstance(value, str) or not 0 < len(value) <= limit or "\x00" in value:
+        raise ValueError(f"not a text of 1-{limit} characters: {value!r:.80}")
+    return value
+
+
+def _checked_change(item: dict) -> AttendanceChange:
+    if item["id"] is None or item["employee_id"] is None:
+        raise ValueError("no id")
+    ch = _parse_change(item)
+    _checked(ch.id, 100), _checked(ch.employee_id, 64), _checked(ch.event, 30)
+    if ch.break_type is not None and ch.break_type != "":
+        _checked(ch.break_type, 50)
+    return ch
+
+
 def _parse_changes(data: object) -> list[AttendanceChange]:
     """A wrong answer is a CRM failure like any other, never a crash (a lock report would be retried for ever)."""
     if not isinstance(data, dict):
         raise CrmError("CRM answered without an object")
     try:
-        return [_parse_change(c) for c in data.get("changes", [])]
-    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        return [_checked_change(c) for c in data.get("changes", [])]
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as e:
         raise CrmError(f"CRM answered with a wrong change: {e!r}") from e
 
 

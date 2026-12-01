@@ -50,30 +50,42 @@ internal static class Native
     [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? name);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SessionInfo
+    {
+        public uint Id;
+        public IntPtr WinStation;
+        public int State;
+    }
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSEnumerateSessions(IntPtr server, int reserved, int version, out IntPtr buffer, out int count);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr memory);
 
     private static readonly uint OwnSession = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
 
-    private const int WtsUserName = 5, WtsConnectState = 8, WtsActive = 0;
-    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int info, out IntPtr buffer, out uint bytes);
-    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr memory);
-
-    private static T? SessionInfo<T>(uint session, int info, Func<IntPtr, T> read)
+    private static List<(uint Id, int State)> Sessions()
     {
-        if (!WTSQuerySessionInformation(IntPtr.Zero, session, info, out var buffer, out _)) return default;
-        try { return read(buffer); }
-        finally { WTSFreeMemory(buffer); }
+        var list = new List<(uint, int)>();
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out var buffer, out var count)) return list;
+        try
+        {
+            var size = Marshal.SizeOf<SessionInfo>();
+            for (var i = 0; i < count; i++)
+            {
+                var s = Marshal.PtrToStructure<SessionInfo>(buffer + i * size);
+                list.Add((s.Id, s.State));
+            }
+        }
+        finally
+        {
+            WTSFreeMemory(buffer);
+        }
+        return list;
     }
 
     /// <summary>Does the idle time of this Windows user count? See <see cref="IdleLockRule.SessionCounts"/>.</summary>
-    public static bool SessionCounts()
-    {
-        var console = WTSGetActiveConsoleSessionId();
-        return IdleLockRule.SessionCounts(OwnSession, console,
-            SessionInfo<int?>(OwnSession, WtsConnectState, p => Marshal.ReadInt32(p)) == WtsActive,
-            () => SessionInfo(console, WtsUserName, Marshal.PtrToStringUni) ?? "");
-    }
+    public static bool SessionCounts() => IdleLockRule.SessionCounts(OwnSession, Sessions());
 
     /// <summary>Time since the last keyboard/mouse input (no key data is read).</summary>
     public static TimeSpan IdleTime()

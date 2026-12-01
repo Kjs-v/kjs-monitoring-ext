@@ -41,6 +41,7 @@ public sealed class AgentRuntime
         _config = store.GetJson<AgentConfig>("config") ?? new AgentConfig();
         _configVersion = store.Get("config_version");
         _localCheck = store.Get("local_check") == "1";
+        _revoked = store.Get("revoked") == "1";
         _lockMessage = store.Get("lock_message");
     }
 
@@ -200,10 +201,11 @@ public sealed class AgentRuntime
         _signals.RefreshState.Set();
     }
 
-    /// <summary>Enrolled again, maybe for someone else: lock reports from before are not theirs.</summary>
+    /// <summary>About to be enrolled again, maybe for someone else: nothing recorded before is theirs. Called before
+    /// the new token can be used.</summary>
     public void StartNewEnrollment()
     {
-        _store.ClearLockReports();
+        _store.ClearQueue();
         lock (_gate)
         {
             _localCheck = false;
@@ -341,6 +343,7 @@ public sealed class AgentRuntime
             _store.SetJson("config", _config);
             _store.Set("config_version", _configVersion);
             _store.Set("local_check", _localCheck ? "1" : null);
+            _store.Set("revoked", _revoked ? "1" : null); // a restart without network must not lock it again
         }
         Changed?.Invoke();
     }

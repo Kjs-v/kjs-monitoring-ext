@@ -5,8 +5,8 @@ import pytest
 from sqlalchemy import select
 
 from app.core.runtime_config import ConfigError, get_runtime_config
-from app.models import LockEvent
-from app.services.crm_client import CrmApiClient, set_crm_client
+from app.models import Alert, AuditLog, LockEvent
+from app.services.crm_client import CrmApiClient, CrmError, set_crm_client
 from tests.conftest import ago, crm_event, enroll, now
 from tests.test_lock import _idle, _report_gap, _setup, _state
 
@@ -146,6 +146,38 @@ async def test_odd_values_are_refused_and_the_old_config_stays(app_client, confi
 
 
 @pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"event": None},
+        {"event": {}},
+        {"event": "x" * 31},
+        {"event": ""},
+        {"break_type": {}},
+        {"break_type": "x" * 300},
+        {"break_type": "a\x00b"},
+        {"id": "x" * 101},
+        {"id": None},
+        {"id": "a\x00"},
+        {"employee_id": "x" * 65},
+        {"at": "0001-01-01T00:00:00+05:30"},
+        {"at": None},
+    ],
+)
+async def test_an_odd_crm_change_never_stops_the_lock(app_client, monkeypatch, change):
+    _, dev, _ = await _setup(app_client)
+    _always(monkeypatch)
+    good = {"id": "x1", "employee_id": "EMP-1", "event": "leave", "at": ago(1).isoformat(), "break_type": None}
+    answer = {"changes": [{**good, **change}]}
+    client = CrmApiClient("http://crm", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=answer)))
+    if change:  # Postgres refuses these; SQLite does not, so check that they never get that far
+        with pytest.raises(CrmError):
+            await client.attendance_for("EMP-1", ago(60), now())
+    set_crm_client(client)
+    assert (await _idle(app_client, dev, 16))["reason"] == "locked"
+
+
+@pytest.mark.parametrize(
     "answer",
     [
         [],
@@ -163,3 +195,17 @@ async def test_a_wrong_crm_answer_never_stops_the_lock(app_client, monkeypatch, 
     broken = CrmApiClient("http://crm", "k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=answer)))
     set_crm_client(broken)
     assert (await _idle(app_client, dev, 16))["reason"] == "locked"
+
+
+async def test_approvers_see_the_whole_idle_time(app_client, monkeypatch, db):
+    _, dev, _ = await _setup(app_client)
+    _always(monkeypatch)
+    await crm_event(app_client, "EMP-1", "break_start", ago(30), "lunch")
+    d = await _idle(app_client, dev, 16)
+    await app_client.post(
+        "/api/agent/unlock-requests", headers=dev, json={"lock_event_id": d["lock_event_id"], "reason_code": "other"}
+    )
+    alert = await db.scalar(select(Alert).where(Alert.type == "lock.requested"))
+    assert (alert.data["gap_min"], round(alert.data["total_min"])) == (0, 16)
+    log = await db.scalar(select(AuditLog).where(AuditLog.action == "device_locked"))
+    assert (log.data["gap_min"], round(log.data["total_min"])) == (0, 16)

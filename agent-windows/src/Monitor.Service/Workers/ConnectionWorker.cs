@@ -88,11 +88,11 @@ public sealed class ConnectionWorker(
         try
         {
             var reg = await api.RegisterAsync(settings.EnrollToken!, Environment.MachineName, ct);
+            runtime.StartNewEnrollment();
             tokens.Save(reg.DeviceToken);
             api.Token = reg.DeviceToken;
             settings.EnrollToken = null;
             settings.Save();
-            runtime.StartNewEnrollment();
             runtime.SetRevoked(false);
             runtime.ApplyState(reg);
             log.LogInformation("Enrolled as device {DeviceId}", reg.DeviceId);

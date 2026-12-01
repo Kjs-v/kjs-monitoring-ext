@@ -28,11 +28,11 @@ public sealed class IdleLockRule
         return now - since >= TimeSpan.FromMinutes(cfg.IdleLockMin) ? since : null;
     }
 
-    /// <summary>Input is per Windows user. Someone switched away is always idle and must not lock the one working, but
-    /// switching to the sign-in screen must not stop the count either. <paramref name="consoleUser"/> is empty when
-    /// nobody is signed in at the screen.</summary>
-    public static bool SessionCounts(uint own, uint console, bool ownActive, Func<string> consoleUser) =>
-        own == console || ownActive || console == 0xFFFFFFFF || consoleUser().Length == 0;
+    /// <summary>Input is per Windows user. Someone switched away is always idle and must not lock the one working (at
+    /// the screen or over remote desktop), but switching to the sign-in screen must not stop the count: a sign-in
+    /// screen is "connected", only a signed-in user in front of it is "active" (0).</summary>
+    public static bool SessionCounts(uint own, IEnumerable<(uint Id, int State)> sessions) =>
+        !sessions.Any(s => s.Id != own && s.State == 0);
 
     /// <summary>The service was told. If the server answers "no lock", count again from here.</summary>
     public void Reported(DateTimeOffset now) => _countFrom = now;

@@ -14,7 +14,7 @@ export function Approvals() {
 
   return (
     <div>
-      <PageHeader title="Unlock requests" subtitle="Laptops locked after being closed during working time. Approving unlocks the laptop within seconds." />
+      <PageHeader title="Unlock requests" subtitle="Laptops locked after being closed or not used for too long. Approving unlocks the laptop within seconds." />
       <div className="mb-4 flex gap-1">
         {(["pending", "approved", "rejected"] as Tab[]).map((t) => (
           <button key={t} className={t === tab ? "btn-primary" : "btn-secondary"} onClick={() => setTab(t)}>

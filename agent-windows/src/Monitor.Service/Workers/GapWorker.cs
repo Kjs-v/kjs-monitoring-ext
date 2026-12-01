@@ -79,7 +79,9 @@ public sealed class GapWorker(
         {
             var cfg = runtime.Config.Lock;
             if (!runtime.IdleLockOn) return;
-            if (GapRules.Trim(since, now, LastGapEnd(now)) is not { } gap) return;
+            var last = LastGapEnd(now);
+            if (last > now) last = null; // noticed a moment after the tray
+            if (GapRules.Trim(since, now, last) is not { } gap) return;
             if (gap.ReopenedAt - gap.ClosedAt < TimeSpan.FromMinutes(cfg.IdleLockMin) - IdleSlack) return;
             store.SetTime("last_gap_end", gap.ReopenedAt);
             store.EnqueueLockReport(runtime.ToServerTime(gap.ClosedAt), runtime.ToServerTime(gap.ReopenedAt), "idle");
@@ -89,9 +91,14 @@ public sealed class GapWorker(
         }
     }
 
-    /// <summary>Null when it lies in the future: it was saved before the clock was set back.</summary>
-    private DateTimeOffset? LastGapEnd(DateTimeOffset now) =>
-        store.GetTime("last_gap_end") is { } end && end <= now + JumpThreshold ? end : null;
+    /// <summary>Forgotten when it lies in the future: it was saved before the clock was set back.</summary>
+    private DateTimeOffset? LastGapEnd(DateTimeOffset now)
+    {
+        var end = store.GetTime("last_gap_end");
+        if (end is null || end <= now + JumpThreshold) return end;
+        store.SetTime("last_gap_end", null);
+        return null;
+    }
 
     private void MarkAlive(DateTimeOffset now)
     {

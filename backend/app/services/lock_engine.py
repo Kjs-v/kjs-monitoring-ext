@@ -123,7 +123,13 @@ async def evaluate_gap(
     db.add(le)
     device.state = DeviceState.LOCKED
     await db.flush()
-    audit(db, "system", "device_locked", f"device:{device.id}", data={"gap_min": gap, "lock_event_id": le.id, "kind": kind})
+    audit(
+        db,
+        "system",
+        "device_locked",
+        f"device:{device.id}",
+        data={"gap_min": gap, "total_min": round(raw_gap, 1), "lock_event_id": le.id, "kind": kind},
+    )
     await db.commit()
     await hub.send(
         device.id, {"type": "state.changed", "state": DeviceState.LOCKED, "lock_event_id": le.id, "at": now.isoformat()}
@@ -159,7 +165,13 @@ async def request_unlock(
         "lock.requested",
         employee_id=emp.id,
         device_id=device.id,
-        data={"lock_event_id": le.id, "unlock_request_id": req.id, "gap_min": float(le.working_gap_min), "reason": reason_code},
+        data={
+            "lock_event_id": le.id,
+            "unlock_request_id": req.id,
+            "gap_min": float(le.working_gap_min),  # working time only: 0 for an idle lock on a break
+            "total_min": round((le.reopened_at - le.closed_at).total_seconds() / 60, 1),
+            "reason": reason_code,
+        },
         dedupe=False,
     )
     await db.commit()

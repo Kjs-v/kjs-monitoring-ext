@@ -200,9 +200,18 @@ public sealed class LocalStore : IDisposable
         }
     }
 
-    public void ClearLockReports()
+    /// <summary>Everything not sent yet, with the screenshot files.</summary>
+    public void ClearQueue()
     {
-        lock (_gate) Exec("DELETE FROM lock_reports");
+        List<string> files = [];
+        lock (_gate)
+        {
+            using (var cmd = Cmd("SELECT path FROM shots"))
+            using (var r = cmd.ExecuteReader())
+                while (r.Read()) files.Add(r.GetString(0));
+            Exec("DELETE FROM lock_reports; DELETE FROM events; DELETE FROM shots;");
+        }
+        foreach (var f in files) TryDelete(f);
     }
 
     public int LockReportCount() => Count("lock_reports");

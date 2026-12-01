@@ -142,12 +142,85 @@ public class IdleAlwaysReviewTests
         }
     }
 
+    [Fact]
+    public void A_removed_laptop_restarted_without_network_never_locks()
+    {
+        using var dir = new TempDir();
+        var (_, rt, store) = Make(dir);
+        using (store)
+        {
+            rt.SetRevoked(true);
+            rt.ApplyStateChanged(DeviceStates.Locked, 5); // a late message
+            var again = new AgentRuntime(store, new Signals(), NullLogger<AgentRuntime>.Instance)
+            { Api = new ApiClient(new Uri("http://localhost")) { Token = "t" } };
+            Assert.True(again.Revoked);
+            Assert.False(again.IdleLockOn);
+            Assert.Null(again.LockScreen);
+            again.BeginLocalCheck("idle!");
+            Assert.Null(again.LockScreen);
+            again.SetRevoked(false);
+            Assert.False(new AgentRuntime(store, new Signals(), NullLogger<AgentRuntime>.Instance).Revoked);
+        }
+    }
+
+    [Fact]
+    public void A_new_enrollment_never_sends_anything_recorded_before_it()
+    {
+        using var dir = new TempDir();
+        var (_, rt, store) = Make(dir);
+        using (store)
+        {
+            var now = DateTimeOffset.UtcNow;
+            store.EnqueueEvents([new ActivityEvent { Source = "app", AppName = "old.exe", StartedAt = now.AddMinutes(-1), EndedAt = now }]);
+            store.EnqueueShot(now, 1, [1, 2, 3]);
+            var file = store.PeekShot()!.Path;
+            store.EnqueueLockReport(now.AddMinutes(-30), now);
+            rt.StartNewEnrollment();
+            Assert.Equal(0, store.QueueLength());
+            Assert.False(File.Exists(file));
+        }
+    }
+
+    [Fact]
+    public void A_future_gap_end_is_forgotten_not_only_ignored()
+    {
+        using var dir = new TempDir();
+        var (gaps, _, store) = Make(dir);
+        using (store)
+        {
+            var now = DateTimeOffset.UtcNow;
+            store.SetTime("last_gap_end", now.AddHours(5));
+            gaps.OnIdle(now.AddMinutes(-1), now); // too short to lock
+            Assert.Null(store.GetTime("last_gap_end"));
+        }
+    }
+
+    [Fact]
+    public void A_gap_end_a_few_seconds_ahead_never_drops_an_idle_report()
+    {
+        using var dir = new TempDir();
+        var (gaps, rt, store) = Make(dir);
+        using (store)
+        {
+            var now = DateTimeOffset.UtcNow;
+            store.SetTime("last_gap_end", now.AddSeconds(60));
+            gaps.OnIdle(now.AddMinutes(-15.1), now);
+            Assert.NotNull(rt.LockScreen);
+        }
+    }
+
     [Theory]
-    [InlineData(1u, 1u, true, "", true)] // at the screen
-    [InlineData(1u, 2u, false, "", true)] // switched user, sign-in screen: the time still counts
-    [InlineData(1u, 2u, false, "asha", false)] // someone else is working
-    [InlineData(3u, 1u, true, "asha", true)] // remote desktop
-    [InlineData(1u, 0xFFFFFFFFu, false, "", true)] // no console session at the moment
-    public void Whose_idle_time_counts(uint own, uint console, bool ownActive, string consoleUser, bool counts) =>
-        Assert.Equal(counts, IdleLockRule.SessionCounts(own, console, ownActive, () => consoleUser));
+    [InlineData("1:0", true)] // alone at the screen
+    [InlineData("1:4 2:1", true)] // switched user, sign-in screen: the time still counts
+    [InlineData("1:4 2:0", false)] // switched away, someone else works at the screen
+    [InlineData("1:4 2:1 3:0", false)] // switched away, someone else works over remote desktop
+    [InlineData("1:0 2:1", true)] // this is the person working over remote desktop
+    [InlineData("1:0 2:4", true)] // the other one is switched away
+    [InlineData("", true)] // Windows answered nothing
+    public void Whose_idle_time_counts(string sessions, bool counts)
+    {
+        var list = sessions.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Split(':')).Select(s => (uint.Parse(s[0]), int.Parse(s[1])));
+        Assert.Equal(counts, IdleLockRule.SessionCounts(1, list));
+    }
 }
