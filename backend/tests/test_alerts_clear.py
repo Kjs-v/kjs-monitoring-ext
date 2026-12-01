@@ -70,7 +70,7 @@ async def test_a_rejection_shows_until_the_person_asks_again_or_is_unlocked(app_
 
 
 @pytest.mark.parametrize("rejected_first", [False, True])
-async def test_checking_out_closes_the_waiting_request_and_its_alerts(app_client, rejected_first):
+async def test_checking_out_closes_the_waiting_request_and_its_alerts(app_client, check_out_unlocks, rejected_first):
     owner, dev, lock_id, rid = await _locked(app_client)
     if rejected_first:
         await _decide(app_client, owner, rid, "rejected")
@@ -137,7 +137,7 @@ async def test_a_request_of_a_lock_that_is_over_is_never_decided_or_escalated(ap
         assert (await db.get(LockEvent, lock_id)).status == "released"
 
 
-async def test_closing_a_request_at_check_out_is_in_the_audit_log(app_client):
+async def test_closing_a_request_at_check_out_is_in_the_audit_log(app_client, check_out_unlocks):
     owner, _, lock_id, rid = await _locked(app_client)
     await crm_event(app_client, "EMP-1", "punch_out")
     rows = (await app_client.get("/api/admin/audit-log", headers=owner)).json()

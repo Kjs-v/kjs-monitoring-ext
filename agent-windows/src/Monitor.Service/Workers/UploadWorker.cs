@@ -55,7 +55,7 @@ public sealed class UploadWorker(
         {
             try
             {
-                var decision = await runtime.Api!.PostLockEventAsync(r.ClosedAt, r.ReopenedAt, ct);
+                var decision = await runtime.Api!.PostLockEventAsync(r.ClosedAt, r.ReopenedAt, r.Kind, ct);
                 store.DeleteLockReport(r.Id);
                 runtime.ApplyLockDecision(decision);
             }

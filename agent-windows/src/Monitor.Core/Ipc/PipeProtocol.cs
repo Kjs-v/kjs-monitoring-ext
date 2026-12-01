@@ -12,6 +12,7 @@ public static class PipeTypes
     public const string Screenshot = "screenshot";  // taken_at, monitor_count, image_base64
     public const string UnlockRequest = "unlock.request"; // reason_code, reason_text
     public const string Lid = "lid";                // lid_open, at
+    public const string Idle = "idle";              // at = when the idle time began
     public const string Ping = "ping";
 
     // service -> client
@@ -68,7 +69,7 @@ public sealed class PipeMessage
     public string? ReasonCode { get; set; }
     public string? ReasonText { get; set; }
 
-    // lid
+    // lid, idle
     public bool? LidOpen { get; set; }
     public DateTimeOffset? At { get; set; }
 }

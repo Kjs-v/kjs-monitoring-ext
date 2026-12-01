@@ -21,7 +21,7 @@ $data = Join-Path $env:ProgramData "MonitorAgent"
 # 1. stop old version
 if (Get-Service $service -ErrorAction SilentlyContinue) {
     Stop-Service $service -Force -ErrorAction SilentlyContinue
-    Get-Process Monitor.Tray -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process Monitor.Tray, Monitor.NativeHost -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
 # 2. files

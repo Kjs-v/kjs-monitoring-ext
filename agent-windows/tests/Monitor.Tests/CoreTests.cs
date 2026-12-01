@@ -293,7 +293,7 @@ public class ApiClientTests
         var h = new FakeHandler(_ => JsonResponse("""{"action":"lock","lock_event_id":3,"working_gap_min":25.5,"reason":"locked","reasons":["meeting"]}"""));
         using var api = new ApiClient(new Uri("https://mon.example.com"), h) { Token = "tok" };
         var t = new DateTimeOffset(2026, 11, 26, 6, 0, 0, TimeSpan.FromHours(5.5));
-        var r = await api.PostLockEventAsync(t, t.AddMinutes(30), CancellationToken.None);
+        var r = await api.PostLockEventAsync(t, t.AddMinutes(30), "closed", CancellationToken.None);
         Assert.Equal("lock", r.Action);
         Assert.Equal(3, r.LockEventId);
         var (req, body) = h.Seen.Single();

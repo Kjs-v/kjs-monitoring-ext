@@ -54,6 +54,7 @@ class EventsIn(BaseModel):
 class LockEventIn(BaseModel):
     closed_at: AwareDatetime
     reopened_at: AwareDatetime
+    kind: Literal["closed", "idle"] = "closed"  # agents before 0.1.1 send none
 
 
 class LockEventOut(BaseModel):

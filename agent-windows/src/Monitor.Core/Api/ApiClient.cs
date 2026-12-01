@@ -57,9 +57,9 @@ public sealed class ApiClient : IDisposable
     public Task PostEventsAsync(IReadOnlyList<ActivityEvent> events, CancellationToken ct) =>
         SendJson<object>(HttpMethod.Post, "api/agent/events", new { events }, auth: true, ct);
 
-    public Task<LockEventResponse> PostLockEventAsync(DateTimeOffset closedAt, DateTimeOffset reopenedAt, CancellationToken ct) =>
+    public Task<LockEventResponse> PostLockEventAsync(DateTimeOffset closedAt, DateTimeOffset reopenedAt, string kind, CancellationToken ct) =>
         SendJson<LockEventResponse>(HttpMethod.Post, "api/agent/lock-events",
-            new { closed_at = closedAt.ToUniversalTime(), reopened_at = reopenedAt.ToUniversalTime() }, auth: true, ct);
+            new { closed_at = closedAt.ToUniversalTime(), reopened_at = reopenedAt.ToUniversalTime(), kind }, auth: true, ct);
 
     public Task<UnlockRequestResponse> PostUnlockRequestAsync(long lockEventId, string reasonCode, string? reasonText, CancellationToken ct) =>
         SendJson<UnlockRequestResponse>(HttpMethod.Post, "api/agent/unlock-requests",

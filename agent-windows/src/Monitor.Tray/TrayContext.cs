@@ -14,6 +14,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ScreenCapture _capture;
     private readonly LockScreenManager _lock;
     private readonly LidWatcher _lid;
+    private readonly IdleWatcher _idle;
     private readonly Dictionary<string, Icon> _icons = [];
     private readonly Lock _gate = new();
 
@@ -36,9 +37,11 @@ internal sealed class TrayContext : ApplicationContext
         _lid = new LidWatcher(open => OnLid(open));
         _sampler = new ActivitySampler(_pipe, Status);
         _capture = new ScreenCapture(_pipe, Status);
+        _idle = new IdleWatcher(_pipe, Status);
 
         _pipe.MessageReceived += msg => { if (msg.Type == PipeTypes.Status) _ui.BeginInvoke(() => ApplyStatus(msg)); };
         _pipe.ConnectionChanged += connected => _ui.BeginInvoke(() => OnConnection(connected));
+        _pipe.ConnectFailed += reason => TrayLog.Info($"Service not reachable: {reason}");
         _pipe.Start();
         TrayLog.Info($"Tray started (session {System.Diagnostics.Process.GetCurrentProcess().SessionId})");
     }
@@ -69,6 +72,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private void OnConnection(bool connected)
     {
+        TrayLog.Info(connected ? "Connected to the service" : "Connection to the service lost");
         if (!connected)
         {
             // Service restarting: stop collecting, but keep any lock screen up.
@@ -129,6 +133,7 @@ internal sealed class TrayContext : ApplicationContext
             _icon.Dispose();
             _sampler.Dispose();
             _capture.Dispose();
+            _idle.Dispose();
             _lock.Dispose();
             _lid.Dispose();
             _pipe.Dispose();

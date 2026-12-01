@@ -6,7 +6,7 @@ namespace Monitor.Core.Storage;
 
 public sealed record QueuedShot(long Id, DateTimeOffset TakenAt, int MonitorCount, string Path);
 
-public sealed record QueuedLockReport(long Id, DateTimeOffset ClosedAt, DateTimeOffset ReopenedAt);
+public sealed record QueuedLockReport(long Id, DateTimeOffset ClosedAt, DateTimeOffset ReopenedAt, string Kind);
 
 /// <summary>
 /// Local SQLite store: the offline upload queue (activity, screenshots, lock reports) and small key/value state
@@ -36,6 +36,9 @@ public sealed class LocalStore : IDisposable
             CREATE TABLE IF NOT EXISTS lock_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, closed_at TEXT NOT NULL,
                                                      reopened_at TEXT NOT NULL);
             """);
+        // Laptops installed before 0.1.1 have the table without it.
+        using (var has = Cmd("SELECT COUNT(*) FROM pragma_table_info('lock_reports') WHERE name='kind'"))
+            if (Convert.ToInt64(has.ExecuteScalar()) == 0) Exec("ALTER TABLE lock_reports ADD COLUMN kind TEXT NOT NULL DEFAULT 'closed'");
     }
 
     // ---- key / value ------------------------------------------------------------------------------------------
@@ -166,12 +169,12 @@ public sealed class LocalStore : IDisposable
     }
 
     // ---- lock reports -----------------------------------------------------------------------------------------
-    public void EnqueueLockReport(DateTimeOffset closedAt, DateTimeOffset reopenedAt)
+    public void EnqueueLockReport(DateTimeOffset closedAt, DateTimeOffset reopenedAt, string kind = "closed")
     {
         lock (_gate)
         {
-            using var cmd = Cmd("INSERT INTO lock_reports(closed_at, reopened_at) VALUES($c,$r)",
-                                ("$c", closedAt.ToUniversalTime().ToString("O")), ("$r", reopenedAt.ToUniversalTime().ToString("O")));
+            using var cmd = Cmd("INSERT INTO lock_reports(closed_at, reopened_at, kind) VALUES($c,$r,$k)",
+                                ("$c", closedAt.ToUniversalTime().ToString("O")), ("$r", reopenedAt.ToUniversalTime().ToString("O")), ("$k", kind));
             cmd.ExecuteNonQuery();
         }
     }
@@ -180,11 +183,11 @@ public sealed class LocalStore : IDisposable
     {
         lock (_gate)
         {
-            using var cmd = Cmd("SELECT id, closed_at, reopened_at FROM lock_reports ORDER BY id LIMIT 1");
+            using var cmd = Cmd("SELECT id, closed_at, reopened_at, kind FROM lock_reports ORDER BY id LIMIT 1");
             using var r = cmd.ExecuteReader();
             if (!r.Read()) return null;
             return new QueuedLockReport(r.GetInt64(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture),
-                                        DateTimeOffset.Parse(r.GetString(2), CultureInfo.InvariantCulture));
+                                        DateTimeOffset.Parse(r.GetString(2), CultureInfo.InvariantCulture), r.GetString(3));
         }
     }
 

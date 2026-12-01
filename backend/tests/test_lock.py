@@ -170,7 +170,7 @@ async def test_manager_admin_cannot_approve_other_team(app_client):
     assert r.status_code == 403
 
 
-async def test_break_does_not_unlock_but_punch_out_releases(app_client):
+async def test_break_does_not_unlock_but_punch_out_releases(app_client, check_out_unlocks):
     _, dev, _ = await _setup(app_client)
     await _report_gap(app_client, dev, 30)
     await crm_event(app_client, "EMP-1", "break_start", break_type="tea")
@@ -206,3 +206,63 @@ async def test_future_or_inverted_times_rejected(app_client):
         "/api/agent/lock-events", headers=dev, json={"closed_at": now().isoformat(), "reopened_at": ago(5).isoformat()}
     )
     assert r.status_code == 400
+
+
+async def _idle(client, dev, minutes):
+    return await _report_gap(
+        client, dev, 0, payload={"closed_at": ago(minutes).isoformat(), "reopened_at": now().isoformat(), "kind": "idle"}
+    )
+
+
+async def test_idle_locks_until_an_admin_approves(app_client, monkeypatch):
+    from app.core.runtime_config import get_runtime_config
+
+    owner, dev, _ = await _setup(app_client)
+    monkeypatch.setattr(get_runtime_config().config.lock, "idle_lock_min", 0)
+    get_runtime_config()._effective_cache.clear()
+    assert (await _idle(app_client, dev, 30))["reason"] == "lock_disabled"
+    monkeypatch.setattr(get_runtime_config().config.lock, "idle_lock_min", 15)
+    get_runtime_config()._effective_cache.clear()
+    assert (await _state(app_client, dev))["config"]["lock"]["idle_lock_min"] == 15
+    assert (await _idle(app_client, dev, 10))["action"] == "none"
+    d = await _idle(app_client, dev, 15)
+    assert d["action"] == "lock" and "15 minutes" in d["message"] and "mouse" in d["message"]
+    assert (await _state(app_client, dev))["state"] == "LOCKED"
+    await crm_event(app_client, "EMP-1", "break_start", now(), "lunch")
+    assert (await _state(app_client, dev))["state"] == "LOCKED"  # a break does not open it
+    await crm_event(app_client, "EMP-1", "break_end", now())
+    r = await app_client.post(
+        "/api/agent/unlock-requests", headers=dev, json={"lock_event_id": d["lock_event_id"], "reason_code": "meeting"}
+    )
+    r = await app_client.post(
+        f"/api/admin/unlock-requests/{r.json()['unlock_request_id']}/decision", headers=owner, json={"decision": "approved"}
+    )
+    assert r.status_code == 200
+    assert (await _state(app_client, dev))["state"] == "WORKING"
+
+
+async def test_idle_on_a_break_does_not_lock(app_client, monkeypatch):
+    from app.core.runtime_config import get_runtime_config
+
+    _, dev, _ = await _setup(app_client)
+    monkeypatch.setattr(get_runtime_config().config.lock, "idle_lock_min", 15)
+    get_runtime_config()._effective_cache.clear()
+    await crm_event(app_client, "EMP-1", "break_start", ago(20), "lunch")
+    assert (await _idle(app_client, dev, 16))["action"] == "none"
+
+
+async def test_admin_only_checking_out_and_in_again_never_unlocks(app_client):
+    owner, dev, _ = await _setup(app_client)
+    d = await _report_gap(app_client, dev, 30)
+    await crm_event(app_client, "EMP-1", "punch_out")
+    assert (await _state(app_client, dev))["state"] == "LOCKED"
+    await crm_event(app_client, "EMP-1", "punch_in", now() + timedelta(seconds=1))
+    assert (await _state(app_client, dev))["state"] == "LOCKED"
+    r = await app_client.post(
+        "/api/agent/unlock-requests", headers=dev, json={"lock_event_id": d["lock_event_id"], "reason_code": "meeting"}
+    )
+    r = await app_client.post(
+        f"/api/admin/unlock-requests/{r.json()['unlock_request_id']}/decision", headers=owner, json={"decision": "approved"}
+    )
+    assert r.status_code == 200
+    assert (await _state(app_client, dev))["state"] != "LOCKED"
