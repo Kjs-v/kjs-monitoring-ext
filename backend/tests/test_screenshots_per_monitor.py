@@ -37,8 +37,8 @@ async def _shot(client, dev, at, want=200, **form):
     return r.json()
 
 
-def _day():
-    return ago(1).astimezone(get_runtime_config().config.tz).date().isoformat()
+def _day(minutes=5):
+    return ago(minutes).astimezone(get_runtime_config().config.tz).date().isoformat()
 
 
 async def test_off_unless_configured_and_15_days(app_client):
@@ -50,7 +50,7 @@ async def test_off_unless_configured_and_15_days(app_client):
 
 async def test_one_moment_on_two_monitors_is_two_readable_pictures_but_one_in_reports(app_client):
     owner, dev, _ = await _setup(app_client)
-    first, second = ago(20), ago(10)
+    first, second = ago(6), ago(5)
     for at, monitor in ((second, "2"), (first, "2"), (first, "1"), (second, "1")):
         assert (await _shot(app_client, dev, at, monitor=monitor))["stored"]
     params = {"employee_id": "EMP-1", "date": _day()}
@@ -141,7 +141,7 @@ async def test_a_day_whose_pictures_are_deleted_keeps_its_saved_number(app_clien
         row.screenshot_count = 48
     await db.commit()
     assert (await build_daily_summary(db, emp, old)).screenshot_count == 48
-    assert (await build_daily_summary(db, emp, recent)).screenshot_count == 0  # pictures of 3 days ago are still there to count
+    assert (await build_daily_summary(db, emp, recent)).screenshot_count == 48
     assert await db.get(DailySummary, (emp.id, old.isoformat()))
 
 
@@ -162,3 +162,75 @@ async def test_never_screen_3_of_1(app_client, db):
     _, dev, _ = await _setup(app_client)
     await _shot(app_client, dev, ago(5), monitor="3", monitor_count="1")
     assert (await db.scalar(select(Screenshot))).monitor_count == 3
+
+
+async def _summary(db, day, keep=48):
+    from app.models import Employee
+    from app.services.reports import build_daily_summary
+
+    emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == "EMP-1"))
+    (await build_daily_summary(db, emp, day)).screenshot_count = keep
+    await db.commit()
+    return (await build_daily_summary(db, emp, day)).screenshot_count
+
+
+async def test_a_longer_retention_set_later_never_loses_a_saved_number(app_client, db, monkeypatch):
+    await _setup(app_client)
+    monkeypatch.setattr(get_runtime_config().config.retention, "screenshots_days", 30)  # the pictures went at 15
+    get_runtime_config()._effective_cache.clear()
+    day = now().astimezone(get_runtime_config().config.tz).date() - timedelta(days=20)
+    assert await _summary(db, day) == 48
+
+
+async def test_a_retention_for_one_department_never_loses_a_saved_number(app_client, db, config_path):
+    text = config_path.read_text(encoding="utf-8")
+    text = text.replace(
+        "  departments: {}", "  departments:\n    Engineering:\n      retention:\n        screenshots_days: 60", 1
+    )
+    config_path.write_text(text, encoding="utf-8")
+    get_runtime_config().load()
+    assert get_runtime_config().effective("Engineering", "EMP-1").retention.screenshots_days == 60
+    await _setup(app_client)
+    day = now().astimezone(get_runtime_config().config.tz).date() - timedelta(days=20)
+    assert await _summary(db, day) == 48
+
+
+async def test_the_same_picture_twice_at_the_same_moment_is_stored_once(app_client, db):
+    import asyncio
+    from pathlib import Path
+
+    from app.core.settings import get_settings
+
+    _, dev, _ = await _setup(app_client)
+    at = ago(5)
+    before = len(list(Path(get_settings().screenshot_dir).rglob("*.enc")))
+    got = await asyncio.gather(*[_shot(app_client, dev, at, monitor="1") for _ in range(4)])
+    assert len({g["id"] for g in got}) == 1
+    assert len((await db.scalars(select(Screenshot))).all()) == 1
+    assert len(list(Path(get_settings().screenshot_dir).rglob("*.enc"))) - before == 2  # picture and thumbnail, no leftovers
+
+
+async def test_a_break_recorded_while_the_picture_is_processed_wins(app_client, db, monkeypatch):
+    from app.services import screenshots
+
+    _, dev, _ = await _setup(app_client)
+    real = screenshots._process_and_write
+    loop_calls = []
+
+    def slow(*a):
+        size = real(*a)
+        loop_calls.append(a)
+        return size
+
+    monkeypatch.setattr(screenshots, "_process_and_write", slow)
+    seen = []
+    original = screenshots.working_intervals
+
+    async def changing(*a):
+        seen.append(1)
+        return await original(*a) if len(seen) == 1 else []  # a break is known by the second look
+
+    monkeypatch.setattr(screenshots, "working_intervals", changing)
+    r = await _shot(app_client, dev, ago(5), monitor="1")
+    assert r["stored"] is False and loop_calls
+    assert await db.scalar(select(Screenshot)) is None

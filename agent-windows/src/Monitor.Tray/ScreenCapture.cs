@@ -78,19 +78,23 @@ internal sealed class ScreenCapture : IDisposable
         foreach (var s in screens)
         {
             n++;
-            try { list.Add((n, Capture(s.Bounds, maxWidth, quality))); }
-            catch (Exception e) when (e is System.ComponentModel.Win32Exception or ArgumentException or System.Runtime.InteropServices.ExternalException)
+            try
+            {
+                list.Add((n, Capture(s.Bounds, maxWidth, quality)));
+                MonitorErrors.Remove(n);
+            }
+            catch (Exception e) // any error, also GDI+ calling it "out of memory": never at the cost of the other monitors
             {
                 error = e;
-                if (e.Message != _lastMonitorError) TrayLog.Info($"Monitor {n} not captured: {e.Message}"); // once
-                _lastMonitorError = e.Message;
+                if (MonitorErrors.GetValueOrDefault(n) != e.Message) TrayLog.Info($"Monitor {n} not captured: {e.Message}"); // once
+                MonitorErrors[n] = e.Message;
             }
         }
         if (list.Count == 0) throw error ?? new InvalidOperationException("no monitor");
         return list;
     }
 
-    private static string? _lastMonitorError;
+    private static readonly Dictionary<int, string> MonitorErrors = [];
 
     internal static byte[] Capture(Rectangle bounds, int maxWidth, int quality)
     {

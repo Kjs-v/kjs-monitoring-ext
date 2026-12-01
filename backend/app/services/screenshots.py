@@ -97,6 +97,17 @@ async def store_screenshot(
             thumb_rel,
         )
 
+    # Processing takes a while. Meanwhile the same picture may have come again, or a break that covers it: looked at
+    # again with the device locked, so the other upload and purge_outside_working come first or after.
+    await db.execute(select(Device.id).where(Device.id == device.id).with_for_update(key_share=True))
+    known = await db.scalar(sent.limit(1))
+    intervals = await working_intervals(db, emp, taken_at, taken_at + timedelta(seconds=1))
+    if known is not None or not any(iv.contains(taken_at) for iv in intervals):
+        for rel in (full_rel, thumb_rel):
+            (Path(s.screenshot_dir) / rel).unlink(missing_ok=True)
+        await db.commit()  # lets go of the lock
+        return known
+
     shot = Screenshot(
         id=sid,
         device_id=device.id,
