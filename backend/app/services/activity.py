@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from fnmatch import fnmatch
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +36,18 @@ def categorize(cfg: MonitoringConfig, department: str | None, source: str, app_n
     return cfg.categories.default
 
 
+def clean_link(url: str | None) -> str | None:
+    """scheme://host[:port]/path of a website, or None. Never the login, query or fragment: they can hold secrets."""
+    try:
+        u = urlsplit(url or "")
+        if u.scheme not in ("http", "https") or not u.hostname:
+            return None
+        host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+        return f"{u.scheme}://{host}{f':{u.port}' if u.port else ''}{u.path}"[:1000]
+    except ValueError:
+        return None
+
+
 @dataclass
 class IncomingEvent:
     source: str
@@ -43,6 +56,7 @@ class IncomingEvent:
     app_name: str | None = None
     window_title: str | None = None
     domain: str | None = None
+    url: str | None = None
     is_idle: bool = False
 
 
@@ -78,6 +92,7 @@ async def ingest_events(db: AsyncSession, device: Device, events: list[IncomingE
     stored = 0
     for e in valid:
         category = None if e.is_idle else categorize(cfg, emp.department, e.source, e.app_name, e.domain)
+        url = clean_link(e.url) if e.source == "web" and cfg.tracking.record_links else None
         for iv in intervals:
             s, t = max(e.started_at, iv.start), min(e.ended_at, iv.end)
             if t <= s:
@@ -97,6 +112,7 @@ async def ingest_events(db: AsyncSession, device: Device, events: list[IncomingE
                     app_name=app_name,
                     window_title=(e.window_title or None) and e.window_title[:500],
                     domain=domain,
+                    url=url,
                     is_idle=e.is_idle,
                     category=category,
                 )

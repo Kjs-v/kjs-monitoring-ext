@@ -39,6 +39,7 @@ class TrackingConfig(_Strict):
     screenshot_max_width: int = Field(1920, ge=320, le=7680)
     activity_sample_sec: int = Field(10, ge=1, le=300)
     activity_batch_sec: int = Field(120, ge=10, le=3600)
+    record_links: bool = False  # also record page links (without login, ?query and #fragment)
     idle_threshold_min: int = Field(5, ge=1, le=120)
     heartbeat_sec: int = Field(120, ge=15, le=3600)
     browser_processes: list[str] = ["chrome.exe", "msedge.exe"]

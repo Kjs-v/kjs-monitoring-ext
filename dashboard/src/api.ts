@@ -29,6 +29,7 @@ export interface TimelineEvent {
   app_name: string | null;
   window_title: string | null;
   domain: string | null;
+  url: string | null;
   is_idle: boolean;
   category: Category | null;
 }

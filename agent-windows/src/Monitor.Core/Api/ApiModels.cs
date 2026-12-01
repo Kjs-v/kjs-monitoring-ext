@@ -32,6 +32,8 @@ public sealed class ActivityEvent
     public string? AppName { get; set; }
     public string? WindowTitle { get; set; }
     public string? Domain { get; set; }
+    /// <summary>Page link, only with tracking.record_links.</summary>
+    public string? Url { get; set; }
     public bool IsIdle { get; set; }
 }
 

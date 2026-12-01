@@ -1,6 +1,6 @@
 # Browser extension (Chrome + Edge, Manifest V3)
 
-Records the **website name and page title** of the active tab during working time and passes them to the local Monitor agent. Full URLs, page content and keystrokes are never read. Design: [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) §3.2.
+Records the **website name and page title** of the active tab during working time and passes them to the local Monitor agent. The page link is recorded only with `tracking.record_links: true`, and always without its login, `?...` and `#...` parts. Page content and keystrokes are never read. Design: [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) §3.2.
 
 ```
 Chrome / Edge ──native messaging──► Monitor.NativeHost.exe ──pipe──► Monitor agent service ──HTTPS──► server

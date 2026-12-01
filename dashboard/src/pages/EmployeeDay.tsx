@@ -72,6 +72,13 @@ export function EmployeeDay() {
             <Kpi label="Screenshots" value={r.screenshot_count} />
           </div>
 
+          {r.worked_min >= 10 && r.active_min + r.idle_min === 0 && (
+            <div className="rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              No activity was received from the laptop, so active and idle time are unknown (not zero). Check that the laptop is on
+              and that its agent is 0.1.1 or newer in Laptops &amp; enrollment.
+            </div>
+          )}
+
           <Section title="Timeline">
             {timeline.error ? (
               <ErrorBox error={timeline.error} />
@@ -135,6 +142,15 @@ function TopList({ title, items }: { title: string; items: { name: string; minut
   );
 }
 
+function Site({ event: e }: { event: TimelineEvent }) {
+  if (!e.url || !/^https?:\/\//.test(e.url)) return <span className="text-blue-700">{e.domain}</span>;
+  return (
+    <a className="block max-w-xs truncate text-blue-700 hover:underline" href={e.url} title={e.url} target="_blank" rel="noopener noreferrer">
+      {e.url.replace(/^https?:\/\/(www\.)?/, "")}
+    </a>
+  );
+}
+
 function ActivityTable({ events }: { events: TimelineEvent[] }) {
   if (events.length === 0) return <Empty>No activity recorded for this day.</Empty>;
   return (
@@ -157,7 +173,7 @@ function ActivityTable({ events }: { events: TimelineEvent[] }) {
                 {minutes((Date.parse(e.ended_at) - Date.parse(e.started_at)) / 60_000)}
               </td>
               <td className="td whitespace-nowrap">
-                {e.source === "web" ? <span className="text-blue-700">{e.domain}</span> : e.app_name}
+                {e.source === "web" ? <Site event={e} /> : e.app_name}
               </td>
               <td className="td max-w-md truncate text-slate-600" title={e.window_title ?? ""}>
                 {e.window_title}

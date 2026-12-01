@@ -11,6 +11,7 @@ const ev = (s: string, e: string, extra: Partial<TimelineEvent> = {}): TimelineE
   app_name: "code.exe",
   window_title: "x",
   domain: null,
+  url: null,
   is_idle: false,
   category: "productive",
   ...extra,

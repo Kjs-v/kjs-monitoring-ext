@@ -1,12 +1,14 @@
 /**
  * Pure tracking logic (no chrome.* calls) so it can be unit-tested.
  * Turns "which tab is active right now" into {domain, title, started_at, ended_at} spans.
- * Only the domain and the page title are recorded: never the full URL, page content or keystrokes.
+ * Only the domain and the page title are recorded, plus the page link when tracking.record_links is on (without
+ * anything after ? or #, which can hold passwords and search words). Never page content or keystrokes.
  */
 
 export interface WebEvent {
   domain: string;
   title: string;
+  url?: string;
   started_at: string;
   ended_at: string;
 }
@@ -18,6 +20,7 @@ export interface ActiveTab {
 }
 
 const MAX_TITLE = 2000;
+const MAX_LINK = 1000;
 
 /** http(s) host without a leading "www.", lower case. Internal pages (chrome://, edge://, file:, extensions) → null. */
 export function domainOf(url: string | undefined): string | null {
@@ -34,8 +37,16 @@ export function domainOf(url: string | undefined): string | null {
   return host.startsWith("www.") ? host.slice(4) : host;
 }
 
+/** The page link without login, query and fragment; null for anything that is not a website. */
+export function linkOf(url: string | undefined): string | null {
+  if (!url || domainOf(url) === null) return null;
+  const u = new URL(url);
+  return (u.origin + u.pathname).slice(0, MAX_LINK);
+}
+
 export class Tracker {
-  private current: { domain: string; title: string; start: number } | null = null;
+  private current: { domain: string; title: string; url: string | null; start: number } | null = null;
+  private links = false;
   private buffer: WebEvent[] = [];
   private tracking = false;
 
@@ -50,6 +61,18 @@ export class Tracker {
 
   get pending(): number {
     return this.buffer.length;
+  }
+
+  get recordsLinks(): boolean {
+    return this.links;
+  }
+
+  /** tracking.record_links, from the agent. Switching it off also drops links not sent yet. */
+  setLinks(on: boolean): void {
+    this.links = on;
+    if (on) return;
+    if (this.current) this.current.url = null;
+    for (const e of this.buffer) delete e.url;
   }
 
   /** Server state from the agent: record only while tracking (WORKING). */
@@ -67,9 +90,11 @@ export class Tracker {
   switchTo(tab: ActiveTab | null, now: number): void {
     const domain = tab ? domainOf(tab.url) : null;
     const title = (tab?.title ?? "").slice(0, MAX_TITLE);
-    if (this.current && domain === this.current.domain && title === this.current.title) return;
+    const url = this.links && tab ? linkOf(tab.url) : null;
+    const c = this.current;
+    if (c && domain === c.domain && title === c.title && url === c.url) return;
     this.close(now);
-    if (this.tracking && domain) this.current = { domain, title, start: now };
+    if (this.tracking && domain) this.current = { domain, title, url, start: now };
   }
 
   /** Periodic flush: close the open span at `now` and continue it as a new span. */
@@ -100,6 +125,7 @@ export class Tracker {
     this.buffer.push({
       domain: c.domain,
       title: c.title,
+      ...(c.url ? { url: c.url } : {}),
       started_at: new Date(c.start).toISOString(),
       ended_at: new Date(now).toISOString(),
     });

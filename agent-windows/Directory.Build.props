@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Company>Company</Company>
     <Product>Monitor Agent</Product>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

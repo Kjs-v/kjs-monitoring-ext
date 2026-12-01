@@ -2,8 +2,8 @@
  * Service worker. Talks only to the local Monitor agent through native messaging
  * (host "com.company.monitor"); it has no server URL or credentials.
  *
- * agent -> extension: {type:"status", tracking:boolean, connected:boolean}
- * extension -> agent: {type:"events", events:[{domain,title,started_at,ended_at}]}
+ * agent -> extension: {type:"status", tracking:boolean, connected:boolean, links?:boolean}
+ * extension -> agent: {type:"events", events:[{domain,title,url?,started_at,ended_at}]}
  */
 import { type ActiveTab, Tracker } from "./tracker.js";
 
@@ -26,9 +26,10 @@ function connect(): void {
     return;
   }
   port.onMessage.addListener((msg: unknown) => {
-    const m = msg as { type?: string; tracking?: boolean; connected?: boolean };
+    const m = msg as { type?: string; tracking?: boolean; connected?: boolean; links?: boolean };
     if (m?.type !== "status") return;
     agentConnected = m.connected !== false;
+    tracker.setLinks(m.links === true);
     void refresh(m.tracking === true);
   });
   port.onDisconnect.addListener(() => {
@@ -96,7 +97,7 @@ chrome.alarms.onAlarm.addListener((a) => {
 // Popup asks for the current status.
 chrome.runtime.onMessage.addListener((msg: unknown, _sender, reply) => {
   if ((msg as { type?: string })?.type === "get-status") {
-    reply({ connected: agentConnected, tracking: tracker.isTracking });
+    reply({ connected: agentConnected, tracking: tracker.isTracking, links: tracker.recordsLinks });
   }
   return false;
 });
