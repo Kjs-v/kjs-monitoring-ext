@@ -9,8 +9,8 @@ export interface OpenGroup {
   last: number;
   /** Open at all, in ms: two tabs of one site at the same time count once. */
   openMs: number;
-  /** Really used (in front, not idle), in ms. */
-  usedMs: number;
+  /** Really used (in front, not idle), in ms. null = not known: a program without a window, a local file, a browser page. */
+  usedMs: number | null;
   soundSec: number;
   titles: OpenItem[];
 }
@@ -58,7 +58,7 @@ export function groupItems(items: OpenItem[], events: TimelineEvent[]): OpenGrou
     .map(({ g, spans }) => ({
       ...g,
       openMs: unionMs(spans),
-      usedMs: used.get(g.kind === "tab" ? g.key : `app|${g.name.toLowerCase()}`) ?? 0,
+      usedMs: g.kind === "program" || g.name.startsWith("(") ? null : used.get(g.kind === "tab" ? g.key : `app|${g.name.toLowerCase()}`) ?? 0,
     }))
     .sort((x, y) => y.openMs - x.openMs || x.name.localeCompare(y.name));
 }

@@ -102,7 +102,7 @@ function Row({ g }: { g: OpenGroup }) {
         <td className="td whitespace-nowrap text-slate-500">{time(iso(g.first))}</td>
         <td className="td whitespace-nowrap text-slate-500">{time(iso(g.last))}</td>
         <td className="td whitespace-nowrap tabular-nums">{minutes(g.openMs / 60_000)}</td>
-        <td className="td whitespace-nowrap font-medium tabular-nums">{g.kind === "program" ? "–" : minutes(g.usedMs / 60_000)}</td>
+        <td className="td whitespace-nowrap font-medium tabular-nums">{g.usedMs === null ? "–" : minutes(g.usedMs / 60_000)}</td>
         <td className="td whitespace-nowrap tabular-nums">{g.soundSec > 0 ? minutes(g.soundSec / 60) : ""}</td>
       </tr>
       {more &&
