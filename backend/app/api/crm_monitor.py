@@ -111,7 +111,10 @@ async def person_day(employee_id: str, date_: date = Query(alias="date"), db: As
     live = await common.live_status(db, {emp.id})
     tz_today = utcnow().astimezone(get_runtime_config().config.tz).date()
     row = await db.get(DailySummary, (emp.id, date_.isoformat()))
-    if live and common.day_is_stale(row, live[0], date_, tz_today, utcnow()):
+    person = live[0] if live else {"devices": [], "status": None}
+    if not person["devices"] and spans:  # their laptop was removed, or they left: what it recorded still counts
+        person = {"devices": spans, "status": None}
+    if common.day_is_stale(row, person, date_, tz_today, utcnow()):
         row = await build_daily_summary(db, emp, date_)
     retention = get_runtime_config().config.retention
     return {
@@ -248,16 +251,16 @@ async def revoke(device_id: int, request: Request, admin: AdminUser = Full, db: 
     d = await db.get(Device, device_id)
     if d is None:
         raise HTTPException(404, "laptop not found")
-    if d.revoked_at is None:
+    if d.revoked_at is None or d.state != DeviceState.OFF_DUTY:  # also one removed elsewhere that is still locked
         now = utcnow()
         await release_locks(db, d, now)  # nobody has to decide about a laptop that is gone (locks first: decide()'s order)
         d.state = DeviceState.OFF_DUTY  # or its saved "locked" keeps the lock screen up, with nobody able to open it
-        d.revoked_at = now
+        d.revoked_at = d.revoked_at or now
         for a in (await db.scalars(select(Alert).where(Alert.device_id == d.id, Alert.resolved_at.is_(None)))).all():
             a.resolved_at = now
         audit(db, f"admin:{admin.id}", "revoke_device", f"device:{d.id}", ip=client_ip(request), data={"via": "crm"})
         await db.commit()
-    try:  # also when it was removed before: a message that got lost is sent again by clicking again
+    try:  # lost (Redis down)? The laptop's own connection tells it within 2 minutes (api/ws.py)
         await hub.send(d.id, await state_message(d))
     except Exception:
         log.exception("state message not sent to removed device %s", d.id)

@@ -247,6 +247,54 @@ async def test_a_lost_unlock_message_is_sent_again(app_client, monkeypatch):
     assert sent == [(reg["device_id"], "OFF_DUTY")]
 
 
+async def test_removing_again_frees_a_laptop_removed_elsewhere(app_client, monkeypatch):
+    dev, reg = await _setup(app_client)
+    await app_client.post("/api/agent/lock-events", headers=dev,
+                          json={"closed_at": ago(30).isoformat(), "reopened_at": ago(0).isoformat()})
+    async with dbmod.session_factory()() as db:  # as the dashboard does: removed, still LOCKED
+        (await db.get(Device, reg["device_id"])).revoked_at = now()
+        await db.commit()
+    sent = []
+
+    async def ok(device_id, message):
+        sent.append(message["state"])
+
+    monkeypatch.setattr("app.api.crm_monitor.hub.send", ok)
+    assert (await app_client.post(f"/api/crm/devices/{reg['device_id']}/revoke", headers=OWNER)).status_code == 200
+    assert sent == ["OFF_DUTY"]
+    async with dbmod.session_factory()() as db:
+        assert (await db.scalar(select(LockEvent))).status == "released"
+
+
+async def test_the_day_is_built_also_after_the_laptop_was_removed(app_client):
+    dev, reg = await _setup(app_client)
+    await _span(app_client, dev, 60, 40)
+    assert (await app_client.post(f"/api/crm/devices/{reg['device_id']}/revoke", headers=OWNER)).status_code == 200
+    b = (await _get(app_client, "person-day", employee_id="EMP-1", date=_today().isoformat())).json()
+    assert b["day"]["active_min"] == 20
+
+
+async def test_a_laptop_removed_meanwhile_is_not_locked(app_client, monkeypatch):
+    dev, reg = await _setup(app_client)
+    from app.services import lock_engine
+    real = lock_engine.refresh_employee
+
+    async def slow(*a, **k):  # the laptop is removed while the lock waits for the CRM
+        out = await real(*a, **k)
+        async with dbmod.session_factory()() as db:
+            d = await db.get(Device, reg["device_id"])
+            d.revoked_at, d.state = now(), "OFF_DUTY"
+            await db.commit()
+        return out
+
+    monkeypatch.setattr(lock_engine, "refresh_employee", slow)
+    r = await app_client.post("/api/agent/lock-events", headers=dev,
+                              json={"closed_at": ago(30).isoformat(), "reopened_at": ago(0).isoformat()})
+    assert r.json()["action"] == "none"
+    async with dbmod.session_factory()() as db:
+        assert (await db.get(Device, reg["device_id"])).state == "OFF_DUTY"
+
+
 async def test_a_new_laptop_token(app_client):
     await _setup(app_client)
     body = {"crm_employee_id": "EMP-2"}
@@ -278,3 +326,33 @@ async def test_closing_an_alert(app_client):
     assert (await app_client.post("/api/crm/alerts/999/resolve", headers=OWNER, json={})).status_code == 404
     async with dbmod.session_factory()() as db:
         assert (await db.get(Alert, ids[0])).resolved_at and (await db.get(Alert, ids[1])).resolved_at is None
+
+
+async def test_a_removed_laptops_connection_unlocks_it_before_closing(app_client):
+    from app.api.ws import agent_ws
+    dev, reg = await _setup(app_client)
+
+    class Ws:
+        headers, query_params, sent, closed, pings = dev, {}, [], None, 0
+
+        async def accept(self): ...
+
+        async def send_json(self, data):
+            self.sent.append(data)
+
+        async def receive_json(self):
+            self.pings += 1
+            if self.pings == 1:
+                async with dbmod.session_factory()() as db:
+                    d = await db.get(Device, reg["device_id"])
+                    d.revoked_at, d.state = now(), "LOCKED"  # removed in the dashboard while locked
+                    await db.commit()
+            return {"type": "ping"}
+
+        async def close(self, code):
+            self.closed = code
+
+    ws = Ws()
+    ws.headers = {k.lower(): v for k, v in dev.items()}
+    await agent_ws(ws)
+    assert ws.closed == 4401 and ws.sent[-1]["type"] == "state.changed" and ws.sent[-1]["state"] == "OFF_DUTY"
