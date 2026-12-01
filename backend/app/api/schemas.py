@@ -52,6 +52,24 @@ class EventsIn(BaseModel):
     events: list[EventIn] = Field(max_length=5000)
 
 
+class OpenItemIn(BaseModel):
+    kind: Literal["window", "tab", "program"]
+    item: str
+    started_at: AwareDatetime
+    ended_at: AwareDatetime
+    # too long texts are cut, not refused: one odd title must never drop the whole upload
+    app_name: str | None = None
+    title: str | None = None
+    domain: str | None = None
+    url: str | None = None
+    system: bool = False
+    sound_sec: int = Field(default=0, ge=0, le=10**9)
+
+
+class OpenItemsIn(BaseModel):
+    items: list[OpenItemIn] = Field(max_length=2000)
+
+
 class LockEventIn(BaseModel):
     closed_at: AwareDatetime
     reopened_at: AwareDatetime

@@ -29,11 +29,16 @@ tracking:
   activity_sample_sec: 10        # how often the active window is sampled
   activity_batch_sec: 120        # how often activity is uploaded
   record_links: false            # true = also page links (never the part after ? or #). Tell employees first
+  open_items_enabled: false      # true = also every open window and tab, not only the one in front. Tell employees first
+  open_items_sample_sec: 2       # how often the laptop looks what is open
+  open_items_sec: 60             # how often that is uploaded
+  background_programs: false     # true = also programs without a window
   idle_threshold_min: 5          # no mouse/keyboard input for N min = idle
   heartbeat_sec: 120
   browser_processes:             # used so browser time is not double counted
     - chrome.exe
     - msedge.exe
+  other_browsers: [firefox.exe, brave.exe, opera.exe, vivaldi.exe, tor.exe, duckduckgo.exe]   # open -> browser.other alert
 
 attendance:
   # CRM break types that pause tracking and do not count toward the lock gap.
@@ -63,10 +68,12 @@ crm:
 alerts:
   offline_after_min: 10          # no heartbeat while WORKING -> agent.offline alert
   screenshot_gap_min: 25         # no screenshot while WORKING -> agent.tampered alert
+  extension_silent_min: 15       # browser used this long without one tab reported -> extension.silent alert
 
 retention:
   screenshots_days: 30
   activity_days: 365
+  open_items_days: 90
   audit_days: 730
 
 categories:

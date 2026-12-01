@@ -14,6 +14,7 @@ from app.api.schemas import (
     HeartbeatOut,
     LockEventIn,
     LockEventOut,
+    OpenItemsIn,
     RegisterIn,
     RegisterOut,
     UnlockRequestIn,
@@ -28,6 +29,7 @@ from app.services.activity import IncomingEvent, ingest_events
 from app.services.attendance import attendance_state
 from app.services.crm_client import get_crm_client
 from app.services.lock_engine import OPEN_STATUSES, LockError, evaluate_gap, request_unlock
+from app.services.open_items import IncomingItem, ingest_open_items
 from app.services.screenshots import ScreenshotRejected, store_screenshot
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
@@ -108,6 +110,12 @@ async def heartbeat(body: HeartbeatIn, device: Device = Depends(get_device), db:
 async def post_events(body: EventsIn, device: Device = Depends(get_device), db: AsyncSession = DB):
     stored = await ingest_events(db, device, [IncomingEvent(**e.model_dump()) for e in body.events])
     return {"received": len(body.events), "stored": stored}
+
+
+@router.post("/open-items")
+async def post_open_items(body: OpenItemsIn, device: Device = Depends(get_device), db: AsyncSession = DB):
+    stored = await ingest_open_items(db, device, [IncomingItem(**i.model_dump()) for i in body.items])
+    return {"received": len(body.items), "stored": stored}
 
 
 @router.post("/screenshots")

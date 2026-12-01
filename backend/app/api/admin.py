@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date, datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -30,6 +31,7 @@ from app.models import (
 )
 from app.services.alerts import audit
 from app.services.lock_engine import LockError, decide
+from app.services.open_items import day_items
 from app.services.reports import day_bounds
 from app.services.screenshots import read_screenshot
 
@@ -192,6 +194,31 @@ async def timeline(employee_id: str, date_: date = Query(alias="date"), admin: A
             for le in locks
         ],
     }
+
+
+@router.get("/open-items")
+async def open_items(
+    request: Request,
+    employee_id: str,
+    date_: date = Query(alias="date"),
+    kind: Literal["window", "tab", "program"] | None = None,
+    q: str | None = Query(default=None, max_length=200),
+    system: bool = False,
+    admin: AdminUser = FullAdmin,
+    db: AsyncSession = DB,
+):
+    emp, start, end, device_ids = await _employee_day(db, admin, employee_id, date_)
+    found = await day_items(db, device_ids, start, end, kind, q, system)
+    audit(
+        db,
+        f"admin:{admin.id}",
+        "view_open_items",
+        f"employee:{emp.crm_employee_id}",
+        ip=client_ip(request),
+        data={"date": date_.isoformat()},
+    )
+    await db.commit()
+    return {"employee_id": emp.crm_employee_id, "date": date_.isoformat(), **found}
 
 
 @router.get("/screenshots")

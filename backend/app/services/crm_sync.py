@@ -19,6 +19,7 @@ from app.models import (
     CrmSyncState,
     Device,
     Employee,
+    OpenItem,
     Screenshot,
     WorkSession,
 )
@@ -117,6 +118,26 @@ async def purge_outside_working(db: AsyncSession, employee: Employee, start: dat
         # Trim to the first working interval it overlaps (spans are short, ~2 min).
         iv = inside[0]
         ev.started_at, ev.ended_at = max(ev.started_at, iv.start), min(ev.ended_at, iv.end)
+    opened = (
+        await db.scalars(
+            select(OpenItem).where(OpenItem.device_id.in_(device_ids), OpenItem.ended_at > start, OpenItem.started_at < end)
+        )
+    ).all()
+    if opened:
+        # Open all day, so an item reaches back before `start` and may span several intervals: the first stays in this
+        # row, the laptop sends the others again.
+        spans = await working_intervals(db, employee, min(i.started_at for i in opened), max(i.ended_at for i in opened))
+        taken = {(i.device_id, i.key, i.started_at) for i in opened}
+    for it in opened:
+        iv = next((iv for iv in spans if iv.overlaps(it.started_at, it.ended_at)), None)
+        begin = max(it.started_at, iv.start) if iv else None
+        if begin is None or (begin != it.started_at and (it.device_id, it.key, begin) in taken):
+            await db.delete(it)
+            removed += 1
+            continue
+        taken.add((it.device_id, it.key, begin))
+        it.started_at, it.ended_at = begin, min(it.ended_at, iv.end)
+        it.sound_sec = min(it.sound_sec, int((it.ended_at - it.started_at).total_seconds()))
     shots = (
         await db.scalars(
             select(Screenshot).where(

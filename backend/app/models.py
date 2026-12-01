@@ -156,6 +156,31 @@ class ActivityEvent(Base):
     __table_args__ = (Index("ix_activity_device_started", "device_id", "started_at"),)
 
 
+class OpenItem(Base):
+    """Something that is (or was) open: a window, a browser tab or a program. Never counted as work."""
+
+    __tablename__ = "open_items"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"))
+    key: Mapped[str] = mapped_column(String(64))  # what it is: kind, item, app, title, site
+    kind: Mapped[str] = mapped_column(String(10))  # window | tab | program
+    app_name: Mapped[str | None] = mapped_column(String(200))
+    title: Mapped[str | None] = mapped_column(String(500))
+    domain: Mapped[str | None] = mapped_column(String(255))
+    url: Mapped[str | None] = mapped_column(String(1000))  # only with tracking.record_links
+    system: Mapped[bool] = mapped_column(Boolean, default=False)  # a Windows service, not the person's program
+    sound_sec: Mapped[int] = mapped_column(Integer, default=0)  # how long it played sound
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    ended_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+    __table_args__ = (
+        UniqueConstraint("device_id", "key", "started_at", name="uq_open_items_device_key_start"),
+        Index("ix_open_items_device_started", "device_id", "started_at"),
+        Index("ix_open_items_ended", "ended_at"),
+    )
+
+
 class Screenshot(Base):
     __tablename__ = "screenshots"
 
