@@ -26,6 +26,7 @@ tracking:
   screenshot_jitter_sec: 30      # random +/- offset so timing is not predictable
   screenshot_quality: 70         # WebP quality 1-100 (70 = ~150 KB)
   screenshot_max_width: 1920     # downscale wider screens to save disk
+  screenshot_per_monitor: false  # true = one picture per monitor (readable); false = all monitors in one
   activity_sample_sec: 10        # how often the active window is sampled
   activity_batch_sec: 120        # how often activity is uploaded
   record_links: false            # true = also page links (never the part after ? or #). Tell employees first
@@ -72,7 +73,7 @@ alerts:
   extension_silent_min: 15       # browser used this long without one tab reported -> extension.silent alert
 
 retention:
-  screenshots_days: 30
+  screenshots_days: 15           # older ones are deleted for good
   activity_days: 365
   open_items_days: 90
   audit_days: 730

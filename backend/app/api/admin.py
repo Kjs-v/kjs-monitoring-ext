@@ -230,7 +230,7 @@ async def screenshots(
         await db.scalars(
             select(Screenshot)
             .where(Screenshot.device_id.in_(device_ids), Screenshot.taken_at >= start, Screenshot.taken_at < end)
-            .order_by(Screenshot.taken_at)
+            .order_by(Screenshot.taken_at, Screenshot.monitor)
         )
     ).all()
     audit(
@@ -250,6 +250,7 @@ async def screenshots(
                 "id": str(s.id),
                 "taken_at": s.taken_at,
                 "monitor_count": s.monitor_count,
+                "monitor": s.monitor,
                 "size_kb": s.size_kb,
                 "thumb_url": sign_path(f"/api/files/screenshots/{s.id}/thumb"),
                 "full_url": sign_path(f"/api/files/screenshots/{s.id}/full"),

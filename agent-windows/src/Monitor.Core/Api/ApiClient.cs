@@ -68,13 +68,14 @@ public sealed class ApiClient : IDisposable
         SendJson<UnlockRequestResponse>(HttpMethod.Post, "api/agent/unlock-requests",
             new { lock_event_id = lockEventId, reason_code = reasonCode, reason_text = reasonText }, auth: true, ct);
 
-    public async Task<ScreenshotResponse> PostScreenshotAsync(DateTimeOffset takenAt, int monitorCount, byte[] image, CancellationToken ct)
+    public async Task<ScreenshotResponse> PostScreenshotAsync(DateTimeOffset takenAt, int monitorCount, int? monitor, byte[] image, CancellationToken ct)
     {
         var form = new MultipartFormDataContent
         {
             { new StringContent(takenAt.ToUniversalTime().ToString("O")), "taken_at" },
             { new StringContent(monitorCount.ToString()), "monitor_count" },
         };
+        if (monitor is { } m) form.Add(new StringContent(m.ToString()), "monitor");
         var file = new ByteArrayContent(image);
         file.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
         form.Add(file, "file", "screenshot.jpg");

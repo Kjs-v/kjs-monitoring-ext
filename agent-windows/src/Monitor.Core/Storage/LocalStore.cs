@@ -6,7 +6,7 @@ using Monitor.Core.Api;
 
 namespace Monitor.Core.Storage;
 
-public sealed record QueuedShot(long Id, DateTimeOffset TakenAt, int MonitorCount, string Path);
+public sealed record QueuedShot(long Id, DateTimeOffset TakenAt, int MonitorCount, string Path, int? Monitor);
 
 public sealed record QueuedLockReport(long Id, DateTimeOffset ClosedAt, DateTimeOffset ReopenedAt, string Kind);
 
@@ -17,7 +17,7 @@ public sealed record QueuedLockReport(long Id, DateTimeOffset ClosedAt, DateTime
 public sealed class LocalStore : IDisposable
 {
     public const int MaxQueuedEvents = 200_000;
-    public const int MaxQueuedShots = 300;
+    public const int MaxQueuedShots = 300; // moments: each can be one picture per monitor
     public const int MaxQueuedOpenItems = 20_000;
 
     private readonly SqliteConnection _db;
@@ -44,6 +44,9 @@ public sealed class LocalStore : IDisposable
         // Laptops installed before 0.1.1 have the table without it.
         using (var has = Cmd("SELECT COUNT(*) FROM pragma_table_info('lock_reports') WHERE name='kind'"))
             if (Convert.ToInt64(has.ExecuteScalar()) == 0) Exec("ALTER TABLE lock_reports ADD COLUMN kind TEXT NOT NULL DEFAULT 'closed'");
+        // Before 0.2.0: all monitors in one picture.
+        using (var has = Cmd("SELECT COUNT(*) FROM pragma_table_info('shots') WHERE name='monitor'"))
+            if (Convert.ToInt64(has.ExecuteScalar()) == 0) Exec("ALTER TABLE shots ADD COLUMN monitor INTEGER");
     }
 
     // ---- key / value ------------------------------------------------------------------------------------------
@@ -195,21 +198,24 @@ public sealed class LocalStore : IDisposable
     }
 
     // ---- screenshots ------------------------------------------------------------------------------------------
-    public void EnqueueShot(DateTimeOffset takenAt, int monitorCount, byte[] jpeg)
+    public void EnqueueShot(DateTimeOffset takenAt, int monitorCount, byte[] jpeg, int? monitor = null)
     {
         var path = Path.Combine(_shotsDir, $"{takenAt.UtcDateTime:yyyyMMddHHmmss}-{Guid.NewGuid():N}.jpg");
         File.WriteAllBytes(path, jpeg);
         List<string> dropped = [];
         lock (_gate)
         {
-            using (var cmd = Cmd("INSERT INTO shots(taken_at, monitor_count, path) VALUES($t,$m,$p)",
-                                 ("$t", takenAt.ToUniversalTime().ToString("O")), ("$m", monitorCount), ("$p", path)))
+            using (var cmd = Cmd("INSERT INTO shots(taken_at, monitor_count, path, monitor) VALUES($t,$m,$p,$n)",
+                                 ("$t", takenAt.ToUniversalTime().ToString("O")), ("$m", monitorCount), ("$p", path),
+                                 ("$n", monitor is { } n ? n : DBNull.Value)))
                 cmd.ExecuteNonQuery();
-            using (var old = Cmd("SELECT id, path FROM shots ORDER BY id DESC LIMIT -1 OFFSET $max", ("$max", MaxQueuedShots)))
+            const string tooOld = "FROM shots WHERE taken_at NOT IN (SELECT taken_at FROM shots GROUP BY taken_at ORDER BY MAX(id) DESC LIMIT $max)";
+            using (var old = Cmd($"SELECT path {tooOld}", ("$max", MaxQueuedShots)))
             using (var r = old.ExecuteReader())
-                while (r.Read()) dropped.Add(r.GetString(1));
-            using (var del = Cmd("DELETE FROM shots WHERE id NOT IN (SELECT id FROM shots ORDER BY id DESC LIMIT $max)", ("$max", MaxQueuedShots)))
-                del.ExecuteNonQuery();
+                while (r.Read()) dropped.Add(r.GetString(0));
+            if (dropped.Count > 0)
+                using (var del = Cmd($"DELETE {tooOld}", ("$max", MaxQueuedShots)))
+                    del.ExecuteNonQuery();
         }
         foreach (var p in dropped) TryDelete(p);
     }
@@ -218,11 +224,11 @@ public sealed class LocalStore : IDisposable
     {
         lock (_gate)
         {
-            using var cmd = Cmd("SELECT id, taken_at, monitor_count, path FROM shots ORDER BY id LIMIT 1");
+            using var cmd = Cmd("SELECT id, taken_at, monitor_count, path, monitor FROM shots ORDER BY id LIMIT 1");
             using var r = cmd.ExecuteReader();
             if (!r.Read()) return null;
             return new QueuedShot(r.GetInt64(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture),
-                                  r.GetInt32(2), r.GetString(3));
+                                  r.GetInt32(2), r.GetString(3), r.IsDBNull(4) ? null : r.GetInt32(4));
         }
     }
 

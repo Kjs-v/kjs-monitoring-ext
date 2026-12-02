@@ -291,6 +291,18 @@ public sealed class AgentRuntime
         lock (_gate) return (local + _clockOffset).ToUniversalTime();
     }
 
+    /// <summary>The pictures of all monitors come one after the other with one time: it is converted only once.</summary>
+    public DateTimeOffset ShotTime(DateTimeOffset local)
+    {
+        lock (_gate)
+        {
+            if (_shot.Local != local) _shot = (local, ToServerTime(local));
+            return _shot.Server;
+        }
+    }
+
+    private (DateTimeOffset Local, DateTimeOffset Server) _shot;
+
     // ---- helpers --------------------------------------------------------------------------------------------
     private void SetStateLocked(string state, long? lockEventId)
     {

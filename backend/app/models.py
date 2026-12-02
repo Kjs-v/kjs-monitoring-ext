@@ -190,6 +190,7 @@ class Screenshot(Base):
     storage_path: Mapped[str] = mapped_column(String(500))
     thumb_path: Mapped[str] = mapped_column(String(500))
     monitor_count: Mapped[int] = mapped_column(SmallInteger, default=1)
+    monitor: Mapped[int | None] = mapped_column(SmallInteger)  # 1 = first; None = all monitors in this picture
     size_kb: Mapped[int] = mapped_column(Integer)
 
     __table_args__ = (Index("ix_screenshots_device_taken", "device_id", "taken_at"),)

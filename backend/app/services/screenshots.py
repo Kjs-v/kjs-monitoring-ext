@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.runtime_config import get_runtime_config
@@ -57,7 +58,7 @@ def _encode(img: Image.Image, quality: int) -> bytes:
 
 
 async def store_screenshot(
-    db: AsyncSession, device: Device, taken_at: datetime, monitor_count: int, data: bytes
+    db: AsyncSession, device: Device, taken_at: datetime, monitor_count: int, data: bytes, monitor: int | None = None
 ) -> Screenshot | None:
     """Returns None (and stores nothing) if taken outside working time."""
     s = get_settings()
@@ -71,6 +72,14 @@ async def store_screenshot(
     intervals = await working_intervals(db, emp, taken_at, taken_at + timedelta(seconds=1))
     if not any(iv.contains(taken_at) for iv in intervals):
         return None
+
+    sent = select(Screenshot).where(
+        Screenshot.device_id == device.id,
+        Screenshot.taken_at == taken_at,
+        Screenshot.monitor.is_(None) if monitor is None else Screenshot.monitor == monitor,
+    )
+    if (known := await db.scalar(sent.limit(1))) is not None:
+        return known  # sent again: the answer to the first time got lost
 
     sid = uuid.uuid4()
     rel_dir = Path(taken_at.strftime("%Y/%m/%d")) / str(device.id)
@@ -88,13 +97,25 @@ async def store_screenshot(
             thumb_rel,
         )
 
+    # Processing takes a while. Meanwhile the same picture may have come again, or a break that covers it: looked at
+    # again with the device locked, so the other upload and purge_outside_working come first or after.
+    await db.execute(select(Device.id).where(Device.id == device.id).with_for_update(key_share=True))
+    known = await db.scalar(sent.limit(1))
+    intervals = await working_intervals(db, emp, taken_at, taken_at + timedelta(seconds=1))
+    if known is not None or not any(iv.contains(taken_at) for iv in intervals):
+        for rel in (full_rel, thumb_rel):
+            (Path(s.screenshot_dir) / rel).unlink(missing_ok=True)
+        await db.commit()  # lets go of the lock
+        return known
+
     shot = Screenshot(
         id=sid,
         device_id=device.id,
         taken_at=taken_at,
         storage_path=full_rel.as_posix(),
         thumb_path=thumb_rel.as_posix(),
-        monitor_count=max(1, min(monitor_count, 16)),
+        monitor_count=max(1, monitor or 1, min(monitor_count, 16)),
+        monitor=monitor,
         size_kb=max(1, full_len // 1024),
     )
     db.add(shot)

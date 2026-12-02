@@ -79,12 +79,17 @@ async def build_daily_summary(db: AsyncSession, employee: Employee, day: date) -
         ).all()
         shots = (
             await db.scalar(
-                select(func.count())
+                select(func.count(Screenshot.taken_at.distinct()))
                 .select_from(Screenshot)
                 .where(Screenshot.device_id.in_(device_ids), Screenshot.taken_at >= start, Screenshot.taken_at < end)
             )
             or 0
         )
+
+    # Pictures of an earlier day may be deleted already (by the retention of that time, not today's): the number stays.
+    if end < utcnow() - timedelta(days=1):
+        saved = await db.get(DailySummary, (employee.id, day.isoformat()))
+        shots = max(shots, saved.screenshot_count) if saved is not None else shots
 
     def top(d: dict[str, float]) -> list[dict[str, Any]]:
         return [{"name": k, "minutes": _mins(v)} for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:5]]

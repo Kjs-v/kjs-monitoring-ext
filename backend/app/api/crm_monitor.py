@@ -196,7 +196,7 @@ async def screenshots(
         await db.scalars(
             select(Screenshot)
             .where(Screenshot.device_id.in_(await _device_ids(db, emp)), Screenshot.taken_at >= start, Screenshot.taken_at < end)
-            .order_by(Screenshot.taken_at)
+            .order_by(Screenshot.taken_at, Screenshot.monitor)
         )
     ).all()
     audit(
@@ -208,7 +208,11 @@ async def screenshots(
         data={"date": date_.isoformat(), "count": len(shots), "via": "crm"},
     )
     await db.commit()
-    return {"screenshots": [{"id": str(s.id), "taken_at": s.taken_at, "monitor_count": s.monitor_count} for s in shots]}
+    return {
+        "screenshots": [
+            {"id": str(s.id), "taken_at": s.taken_at, "monitor_count": s.monitor_count, "monitor": s.monitor} for s in shots
+        ]
+    }
 
 
 @router.get("/screenshots/{shot_id}/{kind}")
