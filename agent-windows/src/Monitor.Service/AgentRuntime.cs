@@ -41,6 +41,7 @@ public sealed class AgentRuntime
         _config = store.GetJson<AgentConfig>("config") ?? new AgentConfig();
         _configVersion = store.Get("config_version");
         _localCheck = store.Get("local_check") == "1";
+        _revoked = store.Get("revoked") == "1";
         _lockMessage = store.Get("lock_message");
     }
 
@@ -72,13 +73,28 @@ public sealed class AgentRuntime
         }
     }
 
+    /// <summary>Count idle time towards a lock: while tracking, or with idle_lock_always in every state. Never when
+    /// already locked, and never when nobody could approve an unlock (not enrolled, removed).</summary>
+    public bool IdleLockOn
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (!Enrolled || _revoked || _localCheck || _state == DeviceStates.Locked) return false;
+                var cfg = _config.Lock;
+                return cfg.Enabled && cfg.IdleLockMin > 0 && (cfg.IdleLockAlways || Tracking);
+            }
+        }
+    }
+
     public LockScreenInfo? LockScreen
     {
         get
         {
             lock (_gate)
             {
-                if (!_localCheck && _state != DeviceStates.Locked) return null;
+                if (_revoked || (!_localCheck && _state != DeviceStates.Locked)) return null; // removed: nobody could unlock it
                 var phase = _localCheck ? LockPhases.Checking
                     : _lockStatus == "pending" ? LockPhases.Pending
                     : _lockStatus == "rejected" ? LockPhases.Rejected
@@ -101,6 +117,7 @@ public sealed class AgentRuntime
         Type = PipeTypes.Status,
         State = State,
         Tracking = Tracking,
+        IdleLock = IdleLockOn,
         Config = Config,
         LockScreen = LockScreen,
     };
@@ -169,6 +186,7 @@ public sealed class AgentRuntime
     {
         lock (_gate)
         {
+            if (_revoked) return;
             if (_state != DeviceStates.Locked) _lockMessage = message;
             _localCheck = true;
         }
@@ -181,6 +199,19 @@ public sealed class AgentRuntime
         lock (_gate) _localCheck = false;
         Persist();
         _signals.RefreshState.Set();
+    }
+
+    /// <summary>About to be enrolled again, maybe for someone else: nothing recorded before is theirs. Called before
+    /// the new token can be used.</summary>
+    public void StartNewEnrollment()
+    {
+        _store.ClearQueue();
+        lock (_gate)
+        {
+            _localCheck = false;
+            SetStateLocked(DeviceStates.OffDuty, null);
+        }
+        Persist();
     }
 
     public void SetUnlockPending()
@@ -226,14 +257,25 @@ public sealed class AgentRuntime
         if (changed) Changed?.Invoke();
     }
 
+    /// <summary>The server refused the token (401 only). Nobody can approve an unlock for a removed laptop, so it is
+    /// never left locked. A refusal by mistake locks again with the next state from the server.</summary>
     public void SetRevoked(bool revoked)
     {
         bool changed;
-        lock (_gate) { changed = _revoked != revoked; _revoked = revoked; }
+        lock (_gate)
+        {
+            changed = _revoked != revoked;
+            _revoked = revoked;
+            if (changed && revoked)
+            {
+                _localCheck = false;
+                SetStateLocked(DeviceStates.OffDuty, null);
+            }
+        }
         if (changed)
         {
             _log.LogWarning(revoked ? "Device token rejected by server (revoked?). Tracking stopped." : "Device token accepted again.");
-            Changed?.Invoke();
+            Persist();
         }
     }
 
@@ -301,6 +343,7 @@ public sealed class AgentRuntime
             _store.SetJson("config", _config);
             _store.Set("config_version", _configVersion);
             _store.Set("local_check", _localCheck ? "1" : null);
+            _store.Set("revoked", _revoked ? "1" : null); // a restart without network must not lock it again
         }
         Changed?.Invoke();
     }

@@ -51,7 +51,8 @@ Works from Intune / GPO startup scripts / any RMM tool, since it's a single sile
    - If the server answers "no lock" (for example, the gap was lunch), the window disappears.
    - If it answers "lock", the employee picks a reason and sends a request.
 4. An admin approves in the dashboard or CRM, and the window disappears within about a second. If the admin rejects, the comment is shown and the employee can send a new request.
-5. The lock state is saved locally. A reboot or sign-out keeps it locked, and starting a break never unlocks it.
+5. `lock.idle_lock_min` without mouse or keyboard locks the same way, at once. With `lock.idle_lock_always` this also happens on breaks and off duty. Waking from sleep starts a fresh count, and only the Windows user at the screen counts.
+6. The lock state is saved locally. A reboot or sign-out keeps it locked, and starting a break never unlocks it.
 
 ## Files on the laptop
 
