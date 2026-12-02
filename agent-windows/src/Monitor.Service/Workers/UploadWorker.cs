@@ -11,7 +11,9 @@ public sealed class UploadWorker(
     AgentRuntime runtime, LocalStore store, Signals signals, ILogger<UploadWorker> log) : BackgroundService
 {
     private const int EventsPerBatch = 1000;
+    private const int OpenItemsPerBatch = 500; // at 2000 characters a title this stays below the server's 6 MB
     private DateTime _lastEvents = DateTime.MinValue;
+    private DateTime _lastOpenItems = DateTime.MinValue;
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -26,6 +28,7 @@ public sealed class UploadWorker(
                 await SendLockReportsAsync(ct);
                 await SendShotsAsync(ct);
                 await SendEventsAsync(ct);
+                await SendOpenItemsAsync(ct);
                 wait = TimeSpan.FromSeconds(10);
             }
             catch (ApiException e) when (e.IsRetryable)
@@ -89,6 +92,26 @@ public sealed class UploadWorker(
                 log.LogWarning("Screenshot rejected: {Message}", e.Message);
             }
             store.DeleteShot(shot);
+        }
+    }
+
+    private async Task SendOpenItemsAsync(CancellationToken ct)
+    {
+        var every = TimeSpan.FromSeconds(Math.Clamp(runtime.Config.Tracking.OpenItemsSec, 15, 600));
+        if (DateTime.UtcNow - _lastOpenItems < every && DateTime.UtcNow >= _lastOpenItems) return;
+        _lastOpenItems = DateTime.UtcNow;
+        while (store.PeekOpenItems(OpenItemsPerBatch) is { Count: > 0 } batch)
+        {
+            try
+            {
+                await runtime.Api!.PostOpenItemsAsync(batch.ConvertAll(b => b.Item), ct);
+            }
+            catch (ApiException e) when (!e.IsRetryable && !e.IsUnauthorized)
+            {
+                log.LogWarning("Open items rejected and dropped: {Message}", e.Message); // also an older server (404)
+            }
+            store.DeleteOpenItems(batch.Select(b => b.Id));
+            if (batch.Count < OpenItemsPerBatch) break;
         }
     }
 

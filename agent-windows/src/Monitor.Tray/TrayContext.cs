@@ -12,6 +12,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly PipeClient _pipe = new("tray");
     private readonly ActivitySampler _sampler;
     private readonly ScreenCapture _capture;
+    private readonly OpenAppsSampler _openApps;
     private readonly LockScreenManager _lock;
     private readonly LidWatcher _lid;
     private readonly IdleWatcher _idle;
@@ -38,6 +39,7 @@ internal sealed class TrayContext : ApplicationContext
         _lid = new LidWatcher(open => OnLid(open));
         _sampler = new ActivitySampler(_pipe, Status);
         _capture = new ScreenCapture(_pipe, Status);
+        _openApps = new OpenAppsSampler(_pipe, Status);
         _idle = new IdleWatcher(_pipe, IdleStatus);
 
         _pipe.MessageReceived += msg => { if (msg.Type == PipeTypes.Status) _ui.BeginInvoke(() => ApplyStatus(msg)); };
@@ -140,6 +142,7 @@ internal sealed class TrayContext : ApplicationContext
             _icon.Dispose();
             _sampler.Dispose();
             _capture.Dispose();
+            _openApps.Dispose();
             _idle.Dispose();
             _lock.Dispose();
             _lid.Dispose();

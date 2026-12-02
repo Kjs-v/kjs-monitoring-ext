@@ -11,11 +11,11 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from app.core.db import session_factory, utcnow
 from app.core.runtime_config import get_runtime_config
-from app.models import ActivityEvent, Alert, AuditLog, Device, DeviceState, Employee, Screenshot, WorkSession
+from app.models import ActivityEvent, Alert, AuditLog, Device, DeviceState, Employee, OpenItem, Screenshot, WorkSession
 from app.services.alerts import raise_alert, resolve_alerts
 from app.services.attendance import minutes_in, working_intervals
 from app.services.crm_client import get_crm_client
@@ -73,9 +73,49 @@ async def job_detect_offline() -> None:
                     )
                 elif not stale:
                     await resolve_alerts(db, "agent.tampered", device_id=dev.id)
+            if cfg.tracking.enabled and cfg.tracking.open_items_enabled:
+                await _check_extension(db, dev, emp, cfg, now)
             if not dev.tray_alive:
                 await raise_alert(db, "agent.tampered", employee_id=emp.id, device_id=dev.id, data={"reason": "tray_not_running"})
         await db.commit()
+
+
+async def _check_extension(db, dev: Device, emp: Employee, cfg, now) -> None:
+    """The browser is used but not one tab arrives: the extension is off, or was never installed."""
+    minutes = cfg.alerts.extension_silent_min
+    since = now - timedelta(minutes=2 * minutes)
+    recent = (OpenItem.device_id == dev.id, OpenItem.ended_at > since)
+    known = await db.scalar(select(func.min(OpenItem.started_at)).where(*recent, OpenItem.kind == "window"))
+    if known is None:
+        return  # an agent before 0.2.0, or just switched on: it can't know
+    tabs = select(func.lower(OpenItem.app_name)).where(*recent, OpenItem.kind == "tab").distinct()
+    working = set((await db.scalars(tabs)).all())  # browsers whose extension reports
+    named = {"chrome.exe", "msedge.exe"} & {b.lower() for b in cfg.tracking.browser_processes}  # what the extension calls itself
+    since = max(since, known)  # only since the laptop reports what is open
+    used: dict[str, float] = {}
+    spans = await db.scalars(
+        select(ActivityEvent).where(
+            ActivityEvent.device_id == dev.id,
+            ActivityEvent.source == "app",
+            ActivityEvent.is_idle.is_(False),
+            ActivityEvent.ended_at > since,
+            func.lower(ActivityEvent.app_name).in_(named),
+        )
+    )
+    for e in spans:
+        app = e.app_name.lower()
+        used[app] = used.get(app, 0) + (e.ended_at - max(e.started_at, since)).total_seconds() / 60
+    silent = sorted(app for app, m in used.items() if m >= minutes and app not in working)
+    old = await db.scalar(
+        select(Alert).where(Alert.type == "extension.silent", Alert.resolved_at.is_(None), Alert.device_id == dev.id)
+    )
+    if not silent:
+        if old is not None:
+            old.resolved_at = now
+    elif old is None:
+        await raise_alert(db, "extension.silent", employee_id=emp.id, device_id=dev.id, data={"apps": silent})
+    elif (old.data or {}).get("apps") != silent:
+        old.data = {"apps": silent}
 
 
 async def job_escalate() -> None:
@@ -114,6 +154,7 @@ async def job_purge() -> None:
                 await db.delete(s)
             await db.commit()
         await db.execute(delete(ActivityEvent).where(ActivityEvent.ended_at < now - timedelta(days=cfg.retention.activity_days)))
+        await db.execute(delete(OpenItem).where(OpenItem.ended_at < now - timedelta(days=cfg.retention.open_items_days)))
         audit_cut = now - timedelta(days=cfg.retention.audit_days)
         await db.execute(delete(AuditLog).where(AuditLog.at < audit_cut))
         await db.execute(delete(Alert).where(Alert.resolved_at.is_not(None), Alert.created_at < audit_cut))

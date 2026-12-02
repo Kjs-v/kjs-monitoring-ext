@@ -7,6 +7,7 @@ something also need `X-Actor`: a person linked to an active owner / HR / IT acco
 import logging
 import uuid
 from datetime import date, datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -35,6 +36,7 @@ from app.models import (
 )
 from app.services.alerts import audit
 from app.services.attendance import release_locks, state_message
+from app.services.open_items import day_items
 from app.services.realtime import hub
 from app.services.reports import build_daily_summary, day_bounds
 from app.services.screenshots import read_screenshot
@@ -155,6 +157,33 @@ async def person_day(employee_id: str, date_: date = Query(alias="date"), db: As
             {"id": a.id, "type": a.type, "created_at": a.created_at, "resolved_at": a.resolved_at} for a in alerts
         ],
     }
+
+
+@router.get("/open-items")
+async def open_items(
+    request: Request,
+    employee_id: str,
+    date_: date = Query(alias="date"),
+    kind: Literal["window", "tab", "program"] | None = None,
+    q: str | None = Query(default=None, max_length=200),
+    system: bool = False,
+    admin: AdminUser = Full,
+    db: AsyncSession = DB,
+):
+    emp = await common.employee_by_crm_id(db, employee_id)
+    start, end = _bounds(emp, date_)
+    found = await day_items(db, await _device_ids(db, emp), start, end, kind, q, system)
+    audit(
+        db,
+        f"admin:{admin.id}",
+        "view_open_items",
+        f"employee:{emp.crm_employee_id}",
+        ip=client_ip(request),
+        data={"date": date_.isoformat(), "via": "crm"},
+    )
+    await db.commit()
+    kept = get_runtime_config().config.retention.open_items_days
+    return {"employee_id": emp.crm_employee_id, "date": date_.isoformat(), "kept_days": kept, **found}
 
 
 @router.get("/screenshots")

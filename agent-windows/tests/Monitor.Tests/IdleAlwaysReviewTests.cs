@@ -174,6 +174,7 @@ public class IdleAlwaysReviewTests
             store.EnqueueEvents([new ActivityEvent { Source = "app", AppName = "old.exe", StartedAt = now.AddMinutes(-1), EndedAt = now }]);
             store.EnqueueShot(now, 1, [1, 2, 3]);
             var file = store.PeekShot()!.Path;
+            store.EnqueueOpenItems([new OpenItemDto { Item = "old", AppName = "old.exe", StartedAt = now.AddMinutes(-1), EndedAt = now }]);
             store.EnqueueLockReport(now.AddMinutes(-30), now);
             rt.StartNewEnrollment();
             Assert.Equal(0, store.QueueLength());

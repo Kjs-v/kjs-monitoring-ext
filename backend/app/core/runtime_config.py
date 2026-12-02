@@ -40,9 +40,14 @@ class TrackingConfig(_Strict):
     activity_sample_sec: int = Field(10, ge=1, le=300)
     activity_batch_sec: int = Field(120, ge=10, le=3600)
     record_links: bool = False  # also record page links (without login, ?query and #fragment)
+    open_items_enabled: bool = Field(False, strict=True)  # every open window and tab, not only the one in front
+    open_items_sample_sec: int = Field(2, ge=1, le=60)
+    open_items_sec: int = Field(60, ge=15, le=600)  # how often they are uploaded
+    background_programs: bool = Field(False, strict=True)  # programs without a window too
     idle_threshold_min: int = Field(5, ge=1, le=120)
     heartbeat_sec: int = Field(120, ge=15, le=3600)
     browser_processes: list[str] = ["chrome.exe", "msedge.exe"]
+    other_browsers: list[str] = ["firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "tor.exe", "duckduckgo.exe"]
 
 
 class AttendanceConfig(_Strict):
@@ -80,11 +85,13 @@ class CrmConfig(_Strict):
 class AlertsConfig(_Strict):
     offline_after_min: int = Field(10, ge=1, le=1440)
     screenshot_gap_min: int = Field(25, ge=1, le=1440)
+    extension_silent_min: int = Field(15, ge=5, le=1440)  # browser used this long without one tab -> alert
 
 
 class RetentionConfig(_Strict):
     screenshots_days: int = Field(30, ge=1, le=3650)
     activity_days: int = Field(365, ge=1, le=3650)
+    open_items_days: int = Field(90, ge=1, le=3650)
     audit_days: int = Field(730, ge=1, le=3650)
 
 

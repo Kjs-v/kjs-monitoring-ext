@@ -43,6 +43,7 @@ public sealed class AgentRuntime
         _localCheck = store.Get("local_check") == "1";
         _revoked = store.Get("revoked") == "1";
         _lockMessage = store.Get("lock_message");
+        if (long.TryParse(store.Get("clock_offset_ms"), out var ms)) _clockOffset = TimeSpan.FromMilliseconds(ms);
     }
 
     /// <summary>Raised after any change that the tray / native host must know about.</summary>
@@ -329,7 +330,11 @@ public sealed class AgentRuntime
     private void UpdateClockLocked(DateTimeOffset serverTime)
     {
         var offset = serverTime - DateTimeOffset.UtcNow;
-        _clockOffset = Math.Abs(offset.TotalSeconds) > 30 ? offset : TimeSpan.Zero;
+        offset = Math.Abs(offset.TotalSeconds) > 30 ? offset : TimeSpan.Zero;
+        // Kept for a start without network. Saved only when it really changed: this runs with every message.
+        if ((offset - _clockOffset).Duration() > TimeSpan.FromSeconds(30) || (offset == TimeSpan.Zero) != (_clockOffset == TimeSpan.Zero))
+            _store.Set("clock_offset_ms", offset == TimeSpan.Zero ? null : ((long)offset.TotalMilliseconds).ToString());
+        _clockOffset = offset;
     }
 
     private void Persist()

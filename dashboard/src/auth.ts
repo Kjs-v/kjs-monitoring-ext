@@ -84,6 +84,7 @@ export function useSession(): Session | null {
 /** What each role may open (mirrors backend require_roles). */
 export const can = {
   screenshots: (r: Role) => r === "owner" || r === "hr" || r === "it",
+  openItems: (r: Role) => r === "owner" || r === "hr" || r === "it",
   devices: (r: Role) => r === "owner" || r === "hr" || r === "it",
   resolveAlerts: (r: Role) => r === "owner" || r === "hr" || r === "it",
   config: (r: Role) => r === "owner" || r === "it",

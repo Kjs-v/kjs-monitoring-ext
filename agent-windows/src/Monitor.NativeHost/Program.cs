@@ -11,7 +11,8 @@ namespace Monitor.NativeHost;
 /// <summary>
 /// Chrome/Edge native-messaging host (started by the browser for the monitoring extension).
 /// Extension -> host: {"type":"events","events":[{"domain","title","url"?,"started_at","ended_at"}]}
-/// Host -> extension: {"type":"status","tracking":true|false,"connected":true|false,"links":true|false}
+/// Extension -> host: {"type":"open","items":[{"item","app","domain","title","url"?,"sound_sec","started_at","ended_at"}]}
+/// Host -> extension: {"type":"status","tracking":bool,"connected":bool,"links":bool,"open":bool,"open_sec":number}
 /// Web activity is forwarded to the service over the local pipe; the browser never sees server credentials.
 /// </summary>
 internal static class Program
@@ -31,6 +32,19 @@ internal static class Program
     {
         public string Type { get; set; } = "";
         public List<WebEvent>? Events { get; set; }
+        public List<OpenTab>? Items { get; set; }
+    }
+
+    private sealed class OpenTab
+    {
+        public string? Item { get; set; }
+        public string? App { get; set; }
+        public string? Domain { get; set; }
+        public string? Title { get; set; }
+        public string? Url { get; set; }
+        public int SoundSec { get; set; }
+        public DateTimeOffset StartedAt { get; set; }
+        public DateTimeOffset EndedAt { get; set; }
     }
 
     private sealed class StatusOut
@@ -39,6 +53,8 @@ internal static class Program
         [JsonPropertyName("tracking")] public bool Tracking { get; set; }
         [JsonPropertyName("connected")] public bool Connected { get; set; }
         [JsonPropertyName("links")] public bool Links { get; set; }
+        [JsonPropertyName("open")] public bool Open { get; set; }
+        [JsonPropertyName("open_sec")] public int OpenSec { get; set; }
     }
 
     private static readonly Lock StdoutGate = new();
@@ -49,12 +65,18 @@ internal static class Program
         using var stdout = Console.OpenStandardOutput();
         using var pipe = new PipeClient("native");
         var tracking = false;
+        List<OpenItemDto> unsent = []; // the service was restarting
 
         pipe.MessageReceived += m =>
         {
             if (m.Type != PipeTypes.Status) return;
             tracking = m.Tracking == true;
-            Write(stdout, new StatusOut { Tracking = tracking, Connected = true, Links = m.Config?.Tracking.RecordLinks == true });
+            var t = m.Config?.Tracking;
+            Write(stdout, new StatusOut
+            {
+                Tracking = tracking, Connected = true, Links = t?.RecordLinks == true,
+                Open = tracking && t?.OpenItemsEnabled == true, OpenSec = t?.OpenItemsSec ?? 60,
+            });
         };
         pipe.ConnectionChanged += c => { if (!c) Write(stdout, new StatusOut { Tracking = false, Connected = false }); };
         pipe.Start();
@@ -71,10 +93,25 @@ internal static class Program
             ExtensionMessage? msg;
             try { msg = JsonSerializer.Deserialize<ExtensionMessage>(body, Json.Options); }
             catch (JsonException) { continue; }
+            if (msg?.Type == "open" && msg.Items is { Count: > 0 })
+            {
+                var items = msg.Items.Where(i => i is not null && !string.IsNullOrEmpty(i.Item) && !string.IsNullOrWhiteSpace(i.Domain) && i.EndedAt > i.StartedAt)
+                    .Take(1000)
+                    .Select(i => new OpenItemDto
+                    {
+                        Kind = "tab", Item = $"{i.App}:{i.Item}", AppName = i.App, Domain = i.Domain!.Trim().ToLowerInvariant(),
+                        Title = i.Title, Url = i.Url, SoundSec = i.SoundSec, StartedAt = i.StartedAt, EndedAt = i.EndedAt,
+                    })
+                    .ToList();
+                items = [.. unsent.Concat(items).TakeLast(2000)];
+                unsent = items.Count == 0 || await pipe.TrySendAsync(new PipeMessage { Type = PipeTypes.OpenItems, OpenItems = items })
+                    ? [] : items;
+                continue;
+            }
             if (msg?.Type != "events" || msg.Events is not { Count: > 0 } || !tracking) continue;
 
             var events = msg.Events
-                .Where(e => !string.IsNullOrWhiteSpace(e.Domain) && e.EndedAt > e.StartedAt)
+                .Where(e => e is not null && !string.IsNullOrWhiteSpace(e.Domain) && e.EndedAt > e.StartedAt)
                 .Take(1000)
                 .Select(e => new ActivityEvent
                 {
