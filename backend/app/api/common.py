@@ -15,6 +15,8 @@ from app.services.reports import build_daily_summary, summary_dict
 
 
 async def employee_by_crm_id(db: AsyncSession, crm_id: str) -> Employee:
+    if "\x00" in crm_id:  # Postgres has no NUL in text: asking it would be a 500. The id isn't repeated back.
+        raise HTTPException(404, "employee not found")
     emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == crm_id))
     if emp is None:
         raise HTTPException(404, f"employee {crm_id} not found")

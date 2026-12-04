@@ -91,3 +91,17 @@ These came from a full-project review; regression tests are in `backend/tests/te
 | 8 | Revoked laptop kept its WebSocket | Closed at the next periodic check (within ~2 min) |
 | 9 | Audit IP could be forged with `X-Forwarded-For` | Uses the address set by uvicorn's proxy handling (nginx only) |
 | 10 | Screenshot upload read the whole body before the size check | Reads at most limit + 1 bytes and returns 413 |
+
+## NUL in text (2026-12-04)
+
+Postgres can't hold a NUL (`\x00`) in text: a query with one fails with `invalid byte sequence for encoding "UTF8": 0x00`,
+which was a 500. SQLite (the tests) stores it, so the tests never saw it. `tests/conftest.py` now makes the test database
+refuse a NUL the same way (`_refuse_nul`), so any NUL that reaches the database fails a test.
+
+| Issue | Fix |
+|---|---|
+| An employee id with a NUL (`?employee_id=EMP-1%00`) gave a logged-in admin, or the CRM, a 500 on 15 routes (timeline, open items, screenshots, reports, effective config, person day, unlock requests' `manager_id`, enroll tokens) | `employee_by_crm_id` answers 404 "employee not found" without asking the database, and doesn't repeat the id. `tests/test_nul_ids.py`: 15 cases failed before the fix. Checked on a real Postgres 16: 500 before, 404 after |
+
+Still open (found by a probe, a separate fix): a NUL in the login email (no login needed), in agent texts (hostname,
+agent version, activity app name / title / domain, unlock reason text), in an unlock decision's comment, and in the CRM's
+employee and attendance pushes still reaches the database.
