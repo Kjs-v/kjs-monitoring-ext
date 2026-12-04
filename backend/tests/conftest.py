@@ -19,7 +19,7 @@ os.environ.update(
 )
 
 import httpx  # noqa: E402
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import event, select  # noqa: E402
 
 from app.core import db as dbmod  # noqa: E402
 from app.core.db import Base  # noqa: E402
@@ -49,9 +49,31 @@ def config_path() -> Path:
     return path
 
 
+class NulRefused(Exception):
+    """What Postgres does with a NUL in text ("invalid byte sequence for encoding UTF8: 0x00")."""
+
+
+def _has_nul(value) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_nul(v) for v in value)
+    return False
+
+
+def _refuse_nul(conn, cursor, statement, parameters, context, executemany):
+    """SQLite stores a NUL, Postgres (production) refuses it: the tests refuse it too, so a NUL that reaches
+    the database fails here as it would on the server, instead of passing quietly."""
+    if _has_nul(parameters):
+        raise NulRefused("Postgres has no NUL in text")
+
+
 @pytest.fixture
 async def app_client(config_path):
     dbmod.init_engine(os.environ["DATABASE_URL"])
+    event.listen(dbmod.get_engine().sync_engine, "before_cursor_execute", _refuse_nul)
     async with dbmod.get_engine().begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
