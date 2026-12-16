@@ -25,38 +25,89 @@ if (-not [Uri]::TryCreate($ServerUrl, [UriKind]::Absolute, [ref]$uri) -or
     throw "-ServerUrl must be https://... (http:// only for localhost)."
 }
 
-# A folder only SYSTEM and Administrators control. A folder that is a link (junction/symlink) or that someone else
-# created beforehand (and so could still change) is moved aside and made again; then owner and rights are reset
-# on everything inside. SIDs, not names: S-1-5-18 SYSTEM, S-1-5-32-544 Administrators, S-1-5-32-545 Users.
+# A folder only SYSTEM and Administrators control. A folder that is itself a link (junction/symlink) or a file is moved
+# aside and made again. In a real folder, each file is checked instead of the whole folder: the owners are read first,
+# then owner and rights are reset (no normal user can write here any more), and only what a normal user made is taken
+# out. What the service wrote (device token, queue, lock state, logs) is owned by SYSTEM/Administrators and stays, so an
+# upgrade never has to enroll the laptop again. SIDs, not names: S-1-5-18 SYSTEM, S-1-5-32-544 Administrators,
+# S-1-5-32-545 Users, S-1-5-80-9560... TrustedInstaller.
+$TrustedOwners = @(
+    "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    [Security.Principal.WindowsIdentity]::GetCurrent().User.Value   # the administrator running this installer
+)
+$AdminCache = @{}
+
+# A direct member of the local Administrators group (an older installer left files owned by the admin who ran it).
 function Test-LocalAdmin([string]$Sid) {
+    if ($AdminCache.ContainsKey($Sid)) { return $AdminCache[$Sid] }
+    $found = $false
     try {
         $group = [ADSI]"WinNT://./$((New-Object Security.Principal.SecurityIdentifier "S-1-5-32-544").Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]),group"
         foreach ($m in $group.Invoke("Members")) {
             $bytes = $m.GetType().InvokeMember("objectSid", "GetProperty", $null, $m, $null)
-            if ((New-Object Security.Principal.SecurityIdentifier($bytes, 0)).Value -eq $Sid) { return $true }
+            if ((New-Object Security.Principal.SecurityIdentifier($bytes, 0)).Value -eq $Sid) { $found = $true; break }
         }
     } catch { Write-Warning "Could not read the Administrators group: $_" }
-    return $false
+    $AdminCache[$Sid] = $found
+    return $found
 }
 
-function Set-SecureDir([string]$Path, [string[]]$Grants) {
+function Test-TrustedOwner([string]$Sid) {
+    return [bool]$Sid -and (($Sid -in $TrustedOwners) -or (Test-LocalAdmin $Sid))
+}
+
+# Every entry under $Dir (links are not followed) with its owner SID; $null when it can't be read.
+function Get-OwnerMap([string]$Dir) {
+    $map = @{}
+    $todo = New-Object Collections.Generic.Stack[string]
+    $todo.Push($Dir)
+    while ($todo.Count) {
+        foreach ($e in [IO.Directory]::EnumerateFileSystemEntries($todo.Pop())) {
+            $attr = [IO.File]::GetAttributes($e)
+            if ($attr -band [IO.FileAttributes]::ReparsePoint) { $map[$e] = $null; continue }
+            try { $map[$e] = (Get-Acl -LiteralPath $e).GetOwner([Security.Principal.SecurityIdentifier]).Value }
+            catch { $map[$e] = $null }
+            if ($attr -band [IO.FileAttributes]::Directory) { $todo.Push($e) }
+        }
+    }
+    return $map
+}
+
+# Takes out of $Dir every entry not in $Before with a trusted owner (also anything that appeared after $Before was
+# read). Moved under $Aside (made only if needed), or deleted with -Delete. Returns how many were taken out.
+function Remove-UntrustedEntries([string]$Dir, [hashtable]$Before, [string]$Aside, [switch]$Delete) {
+    $n = 0
+    $entries = [IO.Directory]::EnumerateFileSystemEntries($Dir, "*", [IO.SearchOption]::AllDirectories) |
+        Sort-Object Length   # a folder before what is inside it
+    foreach ($e in $entries) {
+        if (-not (Test-Path -LiteralPath $e)) { continue }   # inside a folder already taken out
+        if (Test-TrustedOwner $Before[$e]) { continue }
+        $n++
+        if ($Delete) { Remove-Item -LiteralPath $e -Recurse -Force; continue }
+        $to = Join-Path $Aside $e.Substring($Dir.Length).TrimStart("\")
+        New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
+        Move-Item -LiteralPath $e -Destination $to
+    }
+    return $n
+}
+
+# -DeleteUntrusted: delete what a normal user made instead of keeping it aside (the program folder: the copy that
+# follows replaces every program file anyway).
+function Set-SecureDir([string]$Path, [string[]]$Grants, [switch]$DeleteUntrusted) {
     $Path = [IO.Path]::GetFullPath($Path).TrimEnd("\")
+    $stamp = Get-Date -Format yyyyMMddHHmmss
+    $before = $null
     if (Test-Path -LiteralPath $Path) {
         $item = Get-Item -LiteralPath $Path -Force
         $why = $null
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $why = "it is a link" }
         elseif (-not $item.PSIsContainer) { $why = "it is a file" }
-        else {
-            $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
-            # Trusted owners: SYSTEM, Administrators, TrustedInstaller, or a member of the local Administrators group
-            # (an elevated admin can own the folder an older installer made; moving it aside would lose the device token).
-            if ($owner -notin @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") -and
-                -not (Test-LocalAdmin $owner)) { $why = "it is owned by $owner" }
-        }
         if ($why) {
-            $aside = "$(Split-Path -Leaf $Path).untrusted-$(Get-Date -Format yyyyMMddHHmmss)"
+            $aside = "$(Split-Path -Leaf $Path).untrusted-$stamp"
             Write-Warning "$Path moved aside to $aside because $why."
             Rename-Item -LiteralPath $Path -NewName $aside   # renames the link itself, never its target
+        } else {
+            $before = Get-OwnerMap $Path   # read before the owners are reset below
         }
     }
     New-Item -ItemType Directory -Force $Path | Out-Null
@@ -69,6 +120,13 @@ function Set-SecureDir([string]$Path, [string[]]$Grants) {
     if ($LASTEXITCODE -ne 0) { throw "icacls /reset on $Path failed ($LASTEXITCODE)" }
     icacls $Path /inheritance:r /grant:r @Grants | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls /grant on $Path failed ($LASTEXITCODE)" }
+    if ($null -ne $before) {
+        # Only SYSTEM and Administrators can write here now: take out what a normal user had made.
+        $aside = "$Path.untrusted-$stamp"
+        $n = Remove-UntrustedEntries $Path $before $aside -Delete:$DeleteUntrusted
+        if ($n -and $DeleteUntrusted) { Write-Warning "${n} file(s) in $Path made by a normal user were deleted." }
+        elseif ($n) { Write-Warning "${n} file(s) in $Path made by a normal user were moved to $aside." }
+    }
 }
 
 # Links inside the folder would let takeown/icacls /T change a folder elsewhere: delete the links (not their targets).
@@ -91,7 +149,7 @@ if (Get-Service $service -ErrorAction SilentlyContinue) {
 }
 
 # 2. files: SYSTEM + Administrators full control, Users read and run
-Set-SecureDir $InstallDir @("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX")
+Set-SecureDir $InstallDir @("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX") -DeleteUntrusted
 Copy-Item (Join-Path $src "*") $InstallDir -Recurse -Force -Exclude "install.ps1"
 
 # 3. data folder: SYSTEM + Administrators only (device token, queue, cached state)
