@@ -21,8 +21,17 @@ async def _idle_span(client, dev, a, b):
     r = await client.post(
         "/api/agent/events",
         headers=dev,
-        json={"events": [{"source": "app", "started_at": ago(a).isoformat(), "ended_at": ago(b).isoformat(),
-                          "app_name": "excel.exe", "is_idle": True}]},
+        json={
+            "events": [
+                {
+                    "source": "app",
+                    "started_at": ago(a).isoformat(),
+                    "ended_at": ago(b).isoformat(),
+                    "app_name": "excel.exe",
+                    "is_idle": True,
+                }
+            ]
+        },
     )
     assert r.status_code == 200, r.text
 

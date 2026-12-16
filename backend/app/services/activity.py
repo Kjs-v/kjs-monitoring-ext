@@ -51,7 +51,9 @@ def clean_link(url: str | None) -> str | None:
 
 
 # A page that has no title (yet) shows its address as title.
-_ADDRESS = re.compile(r"(?<![\w.-])((?:https?://)?(?:localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8})(?::\d{1,5})?(?:/[^\s?#]*)?)[?#]\S+")
+_ADDRESS = re.compile(
+    r"(?<![\w.-])((?:https?://)?(?:localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8})(?::\d{1,5})?(?:/[^\s?#]*)?)[?#]\S+"
+)
 
 
 def clean_title(title: str | None, limit: int) -> str | None:

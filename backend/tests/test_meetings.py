@@ -87,9 +87,7 @@ async def test_an_open_meeting_counts_up_to_now(app_client, db, not_near_midnigh
 
 
 async def _unlock(client, owner, dev, lock_event_id, reason):
-    r = await client.post(
-        "/api/agent/unlock-requests", headers=dev, json={"lock_event_id": lock_event_id, "reason_code": reason}
-    )
+    r = await client.post("/api/agent/unlock-requests", headers=dev, json={"lock_event_id": lock_event_id, "reason_code": reason})
     assert r.status_code == 200, r.text
     rid = r.json()["unlock_request_id"]
     r = await client.post(f"/api/admin/unlock-requests/{rid}/decision", headers=owner, json={"decision": "approved"})

@@ -74,7 +74,7 @@ async def register(body: RegisterIn, db: AsyncSession = DB):
     now = utcnow()
     if et is None or et.used_at is not None or (et.expires_at is not None and et.expires_at < now):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid, used or expired enrollment token")
-    emp =await db.get(Employee, et.employee_id)
+    emp = await db.get(Employee, et.employee_id)
     if emp is None or emp.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, "employee is not active")
     # Burn the token atomically first: two simultaneous registrations cannot both succeed.

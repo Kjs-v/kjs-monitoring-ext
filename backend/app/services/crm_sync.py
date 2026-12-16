@@ -23,8 +23,8 @@ from app.models import (
     Screenshot,
     WorkSession,
 )
-from app.services.alerts import raise_alert, resolve_alerts
 from app.services import crm_push  # noqa: F401  (registers the push-to-CRM listeners)
+from app.services.alerts import raise_alert, resolve_alerts
 from app.services.attendance import refresh_device_states, working_intervals
 from app.services.crm_client import AttendanceChange, CrmClient, CrmEmployee, CrmError
 from app.services.devices import notify_revoked, revoke_device
@@ -64,7 +64,11 @@ async def apply_changes(db: AsyncSession, changes: Iterable[AttendanceChange]) -
         stored = await db.execute(
             upsert_insert(db)(CrmEvent)
             .values(
-                crm_event_id=ch.id, crm_employee_id=ch.employee_id, event=ch.event, at=ch.at, break_type=ch.break_type,
+                crm_event_id=ch.id,
+                crm_employee_id=ch.employee_id,
+                event=ch.event,
+                at=ch.at,
+                break_type=ch.break_type,
                 applied_at=utcnow() if emp is not None else None,
             )  # fmt: skip
             .on_conflict_do_nothing(index_elements=["crm_event_id"])
