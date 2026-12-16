@@ -70,7 +70,7 @@ Works from Intune / GPO startup scripts / any RMM tool, since it's a single sile
 Runs the service as a normal console app against a local backend. The service reads `MONITOR_AGENT_DATA\agent.json`.
 
 ```powershell
-$env:MONITOR_AGENT_DATA = "$PWD\.devdata"; $env:MONITOR_AGENT_DEV = "1"   # dev: skip pipe caller check
+$env:MONITOR_AGENT_DATA = "$PWD\.devdata"; $env:MONITOR_AGENT_DEV = "1"   # dev: skip pipe caller check (Debug builds only)
 dotnet run --project src\Monitor.Service
 dotnet run --project src\Monitor.Tray      # in another terminal; takes real screenshots of your screen
 ```

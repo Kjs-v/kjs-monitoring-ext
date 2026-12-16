@@ -1,7 +1,8 @@
-import { NavLink, Outlet } from "react-router";
+import { Navigate, NavLink, Outlet, useLocation } from "react-router";
 import { api } from "../api";
 import { can, session, useSession } from "../auth";
 import { useApi } from "../lib/useApi";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 function Badge({ n, tone = "red" }: { n: number | undefined; tone?: "red" | "amber" }) {
   if (!n) return null;
@@ -13,9 +14,11 @@ function Badge({ n, tone = "red" }: { n: number | undefined; tone?: "red" | "amb
 }
 
 export function Layout() {
-  const s = useSession()!;
+  const s = useSession();
+  const { pathname } = useLocation();
   const pending = useApi(() => api.unlockRequests("pending"), [], 15_000);
   const alerts = useApi(() => api.alerts(true), [], 30_000);
+  if (!s) return <Navigate to="/login" replace />; // signed out or expired while the page was open
 
   const items: { to: string; label: string; show: boolean; badge?: React.ReactNode }[] = [
     { to: "/", label: "Live status", show: true },
@@ -60,7 +63,10 @@ export function Layout() {
         </div>
       </aside>
       <main className="min-w-0 flex-1 px-6 py-6">
-        <Outlet />
+        {/* keyed by page: going to another page clears the error */}
+        <ErrorBoundary key={pathname}>
+          <Outlet />
+        </ErrorBoundary>
       </main>
     </div>
   );

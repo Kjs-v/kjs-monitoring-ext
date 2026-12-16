@@ -18,19 +18,84 @@ $service = "MonitorAgent"
 $src = $PSScriptRoot
 $data = Join-Path $env:ProgramData "MonitorAgent"
 
+# HTTPS only; plain HTTP only to this machine (development). The agent refuses anything else too.
+$uri = $null
+if (-not [Uri]::TryCreate($ServerUrl, [UriKind]::Absolute, [ref]$uri) -or
+    -not ($uri.Scheme -eq "https" -or ($uri.Scheme -eq "http" -and $uri.IsLoopback))) {
+    throw "-ServerUrl must be https://... (http:// only for localhost)."
+}
+
+# A folder only SYSTEM and Administrators control. A folder that is a link (junction/symlink) or that someone else
+# created beforehand (and so could still change) is moved aside and made again; then owner and rights are reset
+# on everything inside. SIDs, not names: S-1-5-18 SYSTEM, S-1-5-32-544 Administrators, S-1-5-32-545 Users.
+function Test-LocalAdmin([string]$Sid) {
+    try {
+        $group = [ADSI]"WinNT://./$((New-Object Security.Principal.SecurityIdentifier "S-1-5-32-544").Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]),group"
+        foreach ($m in $group.Invoke("Members")) {
+            $bytes = $m.GetType().InvokeMember("objectSid", "GetProperty", $null, $m, $null)
+            if ((New-Object Security.Principal.SecurityIdentifier($bytes, 0)).Value -eq $Sid) { return $true }
+        }
+    } catch { Write-Warning "Could not read the Administrators group: $_" }
+    return $false
+}
+
+function Set-SecureDir([string]$Path, [string[]]$Grants) {
+    $Path = [IO.Path]::GetFullPath($Path).TrimEnd("\")
+    if (Test-Path -LiteralPath $Path) {
+        $item = Get-Item -LiteralPath $Path -Force
+        $why = $null
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $why = "it is a link" }
+        elseif (-not $item.PSIsContainer) { $why = "it is a file" }
+        else {
+            $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+            # Trusted owners: SYSTEM, Administrators, TrustedInstaller, or a member of the local Administrators group
+            # (an elevated admin can own the folder an older installer made; moving it aside would lose the device token).
+            if ($owner -notin @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") -and
+                -not (Test-LocalAdmin $owner)) { $why = "it is owned by $owner" }
+        }
+        if ($why) {
+            $aside = "$(Split-Path -Leaf $Path).untrusted-$(Get-Date -Format yyyyMMddHHmmss)"
+            Write-Warning "$Path moved aside to $aside because $why."
+            Rename-Item -LiteralPath $Path -NewName $aside   # renames the link itself, never its target
+        }
+    }
+    New-Item -ItemType Directory -Force $Path | Out-Null
+    Remove-ReparsePoints $Path
+    takeown /F $Path /R /A /D Y | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Warning "takeown on $Path failed ($LASTEXITCODE); setting the owner with icacls" }
+    icacls $Path /setowner "*S-1-5-32-544" /T /C /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls /setowner on $Path failed ($LASTEXITCODE)" }
+    icacls $Path /reset /T /C /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls /reset on $Path failed ($LASTEXITCODE)" }
+    icacls $Path /inheritance:r /grant:r @Grants | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls /grant on $Path failed ($LASTEXITCODE)" }
+}
+
+# Links inside the folder would let takeown/icacls /T change a folder elsewhere: delete the links (not their targets).
+function Remove-ReparsePoints([string]$Dir) {
+    foreach ($e in [IO.Directory]::EnumerateFileSystemEntries($Dir)) {
+        $attr = [IO.File]::GetAttributes($e)
+        if ($attr -band [IO.FileAttributes]::ReparsePoint) {
+            Write-Warning "Removing link $e"
+            if ($attr -band [IO.FileAttributes]::Directory) { [IO.Directory]::Delete($e, $false) } else { [IO.File]::Delete($e) }
+        } elseif ($attr -band [IO.FileAttributes]::Directory) {
+            Remove-ReparsePoints $e
+        }
+    }
+}
+
 # 1. stop old version
 if (Get-Service $service -ErrorAction SilentlyContinue) {
     Stop-Service $service -Force -ErrorAction SilentlyContinue
     Get-Process Monitor.Tray, Monitor.NativeHost -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
-# 2. files
-New-Item -ItemType Directory -Force $InstallDir | Out-Null
+# 2. files: SYSTEM + Administrators full control, Users read and run
+Set-SecureDir $InstallDir @("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX")
 Copy-Item (Join-Path $src "*") $InstallDir -Recurse -Force -Exclude "install.ps1"
 
 # 3. data folder: SYSTEM + Administrators only (device token, queue, cached state)
-New-Item -ItemType Directory -Force $data | Out-Null
-icacls $data /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+Set-SecureDir $data @("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
 $settingsFile = Join-Path $data "agent.json"
 $settings = @{ server_url = $ServerUrl.TrimEnd("/") }
 if ($EnrollToken) { $settings.enroll_token = $EnrollToken }
@@ -65,6 +130,12 @@ if ($ExtensionId) {
                    "HKLM:\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.company.monitor") {
         New-Item -Force $k | Out-Null
         Set-ItemProperty $k "(default)" $manifest
+    }
+    # Only machine-level hosts: otherwise a user can register their own "com.company.monitor" in HKCU and receive
+    # the extension's messages. Note: this also blocks other per-user hosts (e.g. password-manager helpers).
+    foreach ($p in "HKLM:\SOFTWARE\Policies\Google\Chrome", "HKLM:\SOFTWARE\Policies\Microsoft\Edge") {
+        if (-not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }   # never -Force on an existing key: it clears it
+        New-ItemProperty -Path $p -Name "NativeMessagingUserLevelHosts" -PropertyType DWord -Value 0 -Force | Out-Null
     }
 }
 

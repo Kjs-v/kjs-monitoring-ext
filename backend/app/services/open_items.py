@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import upsert_insert, utcnow
 from app.core.runtime_config import get_runtime_config
+from app.core.text import db_text
 from app.models import Device, Employee, OpenItem
 from app.services.activity import clean_link, clean_title
 from app.services.alerts import raise_alert
@@ -33,14 +34,6 @@ class IncomingItem:
     url: str | None = None
     system: bool = False
     sound_sec: int = 0
-
-
-def _text(value: str | None, limit: int) -> str | None:
-    """What the database can hold: no NUL, no half emoji, never too long."""
-    if not value:
-        return None
-    value = value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
-    return value[:limit].strip() or None
 
 
 def _share(sound_sec: int, started: datetime, ended: datetime, s: datetime, e: datetime) -> int:
@@ -76,9 +69,10 @@ async def ingest_open_items(db: AsyncSession, device: Device, items: list[Incomi
     rows: dict[tuple, dict] = {}
     others: set[str] = set()
     for i in valid:
-        app, title, domain = _text(i.app_name, 200), _text(clean_title(i.title, 500), 500), _text((i.domain or "").lower(), 255)
-        url = clean_link(_text(i.url, 4000)) if i.kind == "tab" and t.record_links else None
-        identity = "\x1f".join(x or "" for x in (i.kind, _text(i.item, 200), app, title, domain, url))
+        app, title = db_text(i.app_name, 200), db_text(clean_title(i.title, 500), 500)
+        domain = db_text((i.domain or "").lower(), 255)
+        url = clean_link(db_text(i.url, 4000)) if i.kind == "tab" and t.record_links else None
+        identity = "\x1f".join(x or "" for x in (i.kind, db_text(i.item, 200), app, title, domain, url))
         key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         for iv in intervals:
             s, e = max(i.started_at, iv.start), min(i.ended_at, iv.end)

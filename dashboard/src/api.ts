@@ -191,10 +191,17 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     throw new ApiError(401, "Session expired, please sign in again");
   }
   const text = await res.text();
-  const data = text ? JSON.parse(text) : undefined;
+  const status = res.statusText ? `HTTP ${res.status} ${res.statusText}` : `HTTP ${res.status}`;
+  let data;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    // e.g. an HTML error page from the proxy (502)
+    throw new ApiError(res.status, res.ok ? "Unexpected response from server" : status);
+  }
   if (!res.ok) {
     const detail = data?.detail;
-    const msg = typeof detail === "string" ? detail : (detail?.message ?? res.statusText);
+    const msg = typeof detail === "string" ? detail : (detail?.message ?? (res.statusText || `HTTP ${res.status}`));
     throw new ApiError(res.status, msg, detail);
   }
   return data as T;

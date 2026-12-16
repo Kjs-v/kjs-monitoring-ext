@@ -85,6 +85,18 @@ public class IdleAlwaysTests
     }
 
     [Fact]
+    public void Never_in_a_meeting_not_even_with_always()
+    {
+        using var dir = new TempDir();
+        using var store = Store(dir);
+        var rt = Runtime(store, DeviceStates.Meeting);
+        Assert.False(rt.IdleLockOn);
+        Assert.False(rt.Tracking);
+        Assert.False(rt.StatusMessage().IdleLock);
+        Assert.False(Runtime(store, DeviceStates.Meeting, new LockConfig { IdleLockMin = 15 }).IdleLockOn);
+    }
+
+    [Fact]
     public void Without_always_only_working_time_counts()
     {
         using var dir = new TempDir();

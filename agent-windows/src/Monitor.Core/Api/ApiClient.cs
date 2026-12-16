@@ -117,13 +117,43 @@ public sealed class ApiClient : IDisposable
                 if (!resp.IsSuccessStatusCode)
                 {
                     var text = await resp.Content.ReadAsStringAsync(ct);
-                    if (text.Length > 500) text = text[..500];
-                    throw new ApiException(resp.StatusCode, $"{(int)resp.StatusCode} {req.RequestUri}: {text}");
+                    throw new ApiException(resp.StatusCode, ErrorMessage((int)resp.StatusCode, req.RequestUri, text));
                 }
                 if (typeof(T) == typeof(object)) return default!;
                 return await resp.Content.ReadFromJsonAsync<T>(Json.Options, ct)
                        ?? throw new ApiException(resp.StatusCode, "empty response");
             }
+        }
+    }
+
+    /// <summary>
+    /// "422 /api/agent/events: missing: Field required". Only the status, the path and FastAPI's validation error
+    /// types/messages: the body itself echoes what was sent (window titles, links) and must not reach the logs.
+    /// </summary>
+    internal static string ErrorMessage(int status, Uri? requestUri, string body)
+    {
+        var path = requestUri is null ? "" : requestUri.IsAbsoluteUri ? requestUri.AbsolutePath : "/" + requestUri.OriginalString.Split('?')[0].TrimStart('/');
+        var msg = $"{status} {path}";
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("detail", out var detail) && detail.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                var parts = detail.EnumerateArray().Take(3)
+                    .Where(d => d.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    .Select(d => $"{Field(d, "type")}: {Field(d, "msg")}");
+                var joined = string.Join("; ", parts);
+                if (joined.Length > 0) msg += ": " + joined;
+            }
+        }
+        catch (System.Text.Json.JsonException) { }
+        return msg;
+
+        static string Field(System.Text.Json.JsonElement e, string name)
+        {
+            var v = e.TryGetProperty(name, out var p) && p.ValueKind == System.Text.Json.JsonValueKind.String ? p.GetString() ?? "" : "";
+            return v.Length > 200 ? v[..200] : v;
         }
     }
 

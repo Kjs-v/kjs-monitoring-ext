@@ -6,6 +6,8 @@ public static class DeviceStates
     public const string OffDuty = "OFF_DUTY";
     public const string Working = "WORKING";
     public const string Break = "BREAK";
+    /// <summary>In a meeting (online or offline): not tracked and never locked, not even with idle_lock_always.</summary>
+    public const string Meeting = "MEETING";
     public const string Locked = "LOCKED";
 }
 

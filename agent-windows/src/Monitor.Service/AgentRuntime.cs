@@ -82,7 +82,7 @@ public sealed class AgentRuntime
         {
             lock (_gate)
             {
-                if (!Enrolled || _revoked || _localCheck || _state == DeviceStates.Locked) return false;
+                if (!Enrolled || _revoked || _localCheck || _state is DeviceStates.Locked or DeviceStates.Meeting) return false;
                 var cfg = _config.Lock;
                 return cfg.Enabled && cfg.IdleLockMin > 0 && (cfg.IdleLockAlways || Tracking);
             }
@@ -133,6 +133,7 @@ public sealed class AgentRuntime
             {
                 // lock_status from the server is the truth (locked / pending / rejected)
                 _lockStatus = s.LockStatus;
+                if (s.LockMessage is not null) _lockMessage = s.LockMessage;
             }
             if (s.Config is not null) SetConfigLocked(s.Config, s.ConfigVersion);
             if (s.ServerTime is { } t) UpdateClockLocked(t);
@@ -141,12 +142,13 @@ public sealed class AgentRuntime
         Persist();
     }
 
-    public void ApplyStateChanged(string state, long? lockEventId)
+    public void ApplyStateChanged(string state, long? lockEventId, string? lockMessage = null)
     {
         bool needRefresh;
         lock (_gate)
         {
             SetStateLocked(state, lockEventId);
+            if (state == DeviceStates.Locked && lockMessage is not null) _lockMessage = lockMessage;
             needRefresh = state == DeviceStates.Locked && _lockEventId is null;
         }
         Persist();

@@ -6,6 +6,8 @@ public class AgentStateDto
     public string State { get; set; } = DeviceStates.OffDuty;
     public long? LockEventId { get; set; }
     public string? LockStatus { get; set; }
+    /// <summary>Lock screen text when the server started the lock (the daily idle limit); null = the laptop's own text.</summary>
+    public string? LockMessage { get; set; }
     public AgentConfig? Config { get; set; }
     public string? ConfigVersion { get; set; }
     public DateTimeOffset? ServerTime { get; set; }

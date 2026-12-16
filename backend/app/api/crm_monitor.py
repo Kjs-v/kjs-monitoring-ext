@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import common
 from app.api.deps import DB, FULL_ACCESS, client_ip, crm_actor, require_crm
-from app.api.schemas import EnrollTokenIn, EnrollTokenOut, ResolveIn
+from app.api.schemas import EnrollTokenIn, EnrollTokenOut, OpenEnrollTokenOut, ResolveIn
 from app.core.db import utcnow
 from app.core.runtime_config import get_runtime_config
 from app.core.security import hash_token, new_token
@@ -27,7 +27,6 @@ from app.models import (
     Alert,
     DailySummary,
     Device,
-    DeviceState,
     Employee,
     EnrollToken,
     LockEvent,
@@ -35,9 +34,8 @@ from app.models import (
     UnlockRequest,
 )
 from app.services.alerts import audit
-from app.services.attendance import release_locks, state_message
+from app.services.devices import revoke_device
 from app.services.open_items import day_items
-from app.services.realtime import hub
 from app.services.reports import build_daily_summary, day_bounds
 from app.services.screenshots import read_screenshot
 
@@ -47,7 +45,8 @@ log = logging.getLogger(__name__)
 
 MAX_SPANS = 5000  # one person's day; a security limit
 SUMS = (
-    "worked_min", "active_min", "idle_min", "productive_min", "neutral_min", "unproductive_min", "unaccounted_min", "lock_count"
+    "worked_min", "active_min", "idle_min", "productive_min", "neutral_min", "unproductive_min", "unaccounted_min", "lock_count",
+    "meeting_min",
 )
 
 
@@ -284,19 +283,7 @@ async def revoke(device_id: int, request: Request, admin: AdminUser = Full, db: 
     d = await db.get(Device, device_id)
     if d is None:
         raise HTTPException(404, "laptop not found")
-    if d.revoked_at is None or d.state != DeviceState.OFF_DUTY:  # also one removed elsewhere that is still locked
-        now = utcnow()
-        await release_locks(db, d, now)  # nobody has to decide about a laptop that is gone (locks first: decide()'s order)
-        d.state = DeviceState.OFF_DUTY  # or its saved "locked" keeps the lock screen up, with nobody able to open it
-        d.revoked_at = d.revoked_at or now
-        for a in (await db.scalars(select(Alert).where(Alert.device_id == d.id, Alert.resolved_at.is_(None)))).all():
-            a.resolved_at = now
-        audit(db, f"admin:{admin.id}", "revoke_device", f"device:{d.id}", ip=client_ip(request), data={"via": "crm"})
-        await db.commit()
-    try:  # lost (Redis down)? The laptop's own connection tells it within 2 minutes (api/ws.py)
-        await hub.send(d.id, await state_message(d))
-    except Exception:
-        log.exception("state message not sent to removed device %s", d.id)
+    await revoke_device(db, d, f"admin:{admin.id}", ip=client_ip(request), via="crm")
     return {"ok": True}
 
 
@@ -306,7 +293,7 @@ async def enroll_token(body: EnrollTokenIn, request: Request, admin: AdminUser =
     if emp.status != "active":
         raise HTTPException(409, "this person is not active")
     token = new_token(18)
-    expires = utcnow() + timedelta(hours=body.valid_hours)
+    expires = None if body.valid_hours is None else utcnow() + timedelta(hours=body.valid_hours)
     db.add(EnrollToken(token_hash=hash_token(token), employee_id=emp.id, created_by=admin.id, expires_at=expires))
     audit(
         db,
@@ -314,7 +301,7 @@ async def enroll_token(body: EnrollTokenIn, request: Request, admin: AdminUser =
         "create_enroll_token",
         f"employee:{emp.crm_employee_id}",
         ip=client_ip(request),
-        data={"via": "crm"},
+        data={"via": "crm", "valid_hours": body.valid_hours},
     )
     await db.commit()
     url = get_settings().public_url
@@ -324,6 +311,49 @@ async def enroll_token(body: EnrollTokenIn, request: Request, admin: AdminUser =
         "expires_at": expires,
         "install_command": f'powershell -ExecutionPolicy Bypass -File install.ps1 -ServerUrl "{url}" -EnrollToken "{token}"',
     }
+
+
+@router.get("/enroll-tokens", response_model=list[OpenEnrollTokenOut])
+async def open_enroll_tokens(admin: AdminUser = Full, db: AsyncSession = DB):
+    """Links not used yet and not expired, newest first, so an admin can cancel one that was shared by mistake."""
+    now = utcnow()
+    rows = (
+        await db.execute(
+            select(EnrollToken, Employee.crm_employee_id)
+            .join(Employee, Employee.id == EnrollToken.employee_id)
+            .where(
+                EnrollToken.used_at.is_(None),
+                (EnrollToken.expires_at.is_(None)) | (EnrollToken.expires_at > now),
+            )
+            .order_by(EnrollToken.created_at.desc(), EnrollToken.id.desc())
+            .limit(500)
+        )
+    ).all()
+    return [
+        {"id": t.id, "crm_employee_id": crm_id, "created_at": t.created_at, "expires_at": t.expires_at}
+        for t, crm_id in rows
+    ]
+
+
+@router.post("/enroll-tokens/{token_id}/cancel")
+async def cancel_enroll_token(token_id: int, request: Request, admin: AdminUser = Full, db: AsyncSession = DB):
+    """An unused link stops working at once: it is marked expired now (kept for the record)."""
+    t = await db.get(EnrollToken, token_id, with_for_update=True)
+    now = utcnow()
+    if t is None or t.used_at is not None or (t.expires_at is not None and t.expires_at <= now):
+        raise HTTPException(404, "no open link with this id")
+    t.expires_at = now
+    emp = await db.get(Employee, t.employee_id)
+    audit(
+        db,
+        f"admin:{admin.id}",
+        "cancel_enroll_token",
+        f"employee:{emp.crm_employee_id if emp else t.employee_id}",
+        ip=client_ip(request),
+        data={"via": "crm", "token_id": t.id},
+    )
+    await db.commit()
+    return {"ok": True}
 
 
 @router.post("/alerts/{alert_id}/resolve")

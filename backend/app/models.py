@@ -7,7 +7,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -20,6 +20,7 @@ class DeviceState(StrEnum):
     OFF_DUTY = "OFF_DUTY"
     WORKING = "WORKING"
     BREAK = "BREAK"
+    MEETING = "MEETING"  # a CRM break of a meeting type: not tracked, never locked, counted as productive
     LOCKED = "LOCKED"
 
 
@@ -82,7 +83,7 @@ class EnrollToken(Base):
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"))
     created_by: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
-    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # None = never expires
     used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id"))
 
@@ -100,6 +101,17 @@ class CrmEvent(Base):
     at: Mapped[datetime] = mapped_column(UTCDateTime)
     break_type: Mapped[str | None] = mapped_column(String(50))
     received_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # NULL: the person was not known yet; applied once they are (crm_sync.apply_pending_events)
+    applied_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    __table_args__ = (
+        Index(
+            "ix_crm_events_pending",
+            "crm_employee_id",
+            postgresql_where=text("applied_at IS NULL"),
+            sqlite_where=text("applied_at IS NULL"),
+        ),
+    )
 
 
 class WorkSession(Base):
@@ -206,6 +218,9 @@ class LockEvent(Base):
     reopened_at: Mapped[datetime] = mapped_column(UTCDateTime)
     working_gap_min: Mapped[float] = mapped_column(Numeric(7, 1))
     status: Mapped[str] = mapped_column(String(20))
+    # closed (laptop shut or off) | idle (no input in one stretch) | idle_daily (idle added up over the day).
+    # Empty on locks from before this column.
+    kind: Mapped[str | None] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     unlocked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
@@ -249,6 +264,8 @@ class DailySummary(Base):
     productive_pct: Mapped[float | None] = mapped_column(Numeric(5, 2))
     unaccounted_min: Mapped[int] = mapped_column(Integer, default=0)
     lock_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Meetings (and locks approved as a meeting or client visit): part of worked_min and productive_min.
+    meeting_min: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     screenshot_count: Mapped[int] = mapped_column(Integer, default=0)
     top_apps: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONType)
     top_sites: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONType)

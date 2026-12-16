@@ -7,4 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Monitor.Core\Monitor.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Monitor.Tests" />
+  </ItemGroup>
 </Project>

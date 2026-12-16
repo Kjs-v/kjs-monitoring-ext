@@ -45,12 +45,20 @@ attendance:
   # CRM break types that pause tracking and do not count toward the lock gap.
   # "*" means every break type.
   pause_break_types: ["*"]
+  # CRM break types that are meetings (online or offline): tracking pauses, nothing locks the laptop, and the
+  # time counts as productive working time.
+  meeting_break_types: ["meeting"]
+  # A lock whose unlock was approved for one of these reasons: the locked time counts as a meeting.
+  meeting_unlock_reasons: ["meeting", "client_visit"]
 
 lock:
   enabled: true
   threshold_min: 20              # closed/asleep/off for more than N working minutes -> lock
   idle_lock_min: 15              # no mouse/keyboard for N working minutes -> lock until an admin approves (0 = off)
   idle_lock_always: false        # true = also on breaks, off duty and without the CRM; check-out never unlocks then
+  idle_daily_limit_min: 75       # idle time in working hours added up over the day: past N min -> lock (0 = off)
+  idle_daily_step_min: 15        # once over the limit: lock again after every N more idle minutes since the unlock
+  idle_daily_message: "Your idle time today is over {limit} minutes. Ask your admin to approve the unlock."
   escalate_after_min: 10         # no admin decision -> notify backup approver
   release_on_punch_out: false    # only an admin unlocks; true = checking out in the CRM releases a lock
   lock_when_crm_unreachable: false   # if CRM can't be checked, skip the lock
@@ -84,18 +92,104 @@ categories:
     # match: app    -> process name, e.g. "code.exe" (wildcards * and ? allowed)
     # match: domain -> site domain, subdomains included ("google.com" matches "docs.google.com")
     # department: optional, rule applies to that department only (wins over general rules)
-    - { match: app, pattern: "code.exe", category: productive }
-    - { match: app, pattern: "excel.exe", category: productive }
-    - { match: app, pattern: "winword.exe", category: productive }
-    - { match: app, pattern: "outlook.exe", category: productive }
-    - { match: domain, pattern: "docs.google.com", category: productive }
-    - { match: domain, pattern: "github.com", category: productive }
-    - { match: domain, pattern: "youtube.com", category: unproductive }
-    - { match: domain, pattern: "instagram.com", category: unproductive }
-    - { match: domain, pattern: "facebook.com", category: unproductive }
-    - { match: domain, pattern: "netflix.com", category: unproductive }
+    # --- Department exceptions (checked before the general rules) ---
     - { match: domain, pattern: "youtube.com", category: productive, department: Marketing }
     - { match: domain, pattern: "facebook.com", category: productive, department: Marketing }
+
+    # --- KJS's own sites: the CRM, monitoring, mail (every *.kjsindia.com) ---
+    - { match: domain, pattern: "kjsindia.com", category: productive }
+
+    # --- MS Office ---
+    - { match: app, pattern: "excel.exe", category: productive }
+    - { match: app, pattern: "winword.exe", category: productive }
+    - { match: app, pattern: "powerpnt.exe", category: productive }
+    - { match: app, pattern: "outlook.exe", category: productive }
+    - { match: app, pattern: "olk.exe", category: productive }            # new Outlook
+    - { match: app, pattern: "onenote*.exe", category: productive }
+    - { match: app, pattern: "msaccess.exe", category: productive }
+    - { match: app, pattern: "ms-teams.exe", category: productive }
+    - { match: app, pattern: "teams.exe", category: productive }
+    - { match: domain, pattern: "office.com", category: productive }
+    - { match: domain, pattern: "office365.com", category: productive }
+    - { match: domain, pattern: "sharepoint.com", category: productive }
+    - { match: domain, pattern: "onedrive.live.com", category: productive }
+    - { match: domain, pattern: "outlook.live.com", category: productive }
+    - { match: domain, pattern: "teams.microsoft.com", category: productive }
+    - { match: domain, pattern: "teams.live.com", category: productive }
+
+    # --- Web search (google.com also covers Docs, Sheets, Drive, Gmail, Meet) ---
+    - { match: domain, pattern: "google.com", category: productive }
+    - { match: domain, pattern: "google.co.in", category: productive }
+    - { match: domain, pattern: "bing.com", category: productive }
+    - { match: domain, pattern: "duckduckgo.com", category: productive }
+
+    # --- Coding apps ---
+    - { match: app, pattern: "code.exe", category: productive }
+    - { match: app, pattern: "cursor.exe", category: productive }
+    - { match: app, pattern: "devenv.exe", category: productive }
+    - { match: app, pattern: "idea64.exe", category: productive }
+    - { match: app, pattern: "pycharm64.exe", category: productive }
+    - { match: app, pattern: "webstorm64.exe", category: productive }
+    - { match: app, pattern: "rider64.exe", category: productive }
+    - { match: app, pattern: "datagrip64.exe", category: productive }
+    - { match: app, pattern: "studio64.exe", category: productive }       # Android Studio
+    - { match: app, pattern: "sublime_text.exe", category: productive }
+    - { match: app, pattern: "notepad++.exe", category: productive }
+    - { match: app, pattern: "github*.exe", category: productive }        # GitHub Desktop
+    - { match: app, pattern: "postman.exe", category: productive }
+    - { match: app, pattern: "dbeaver.exe", category: productive }
+    - { match: app, pattern: "ssms.exe", category: productive }
+    - { match: app, pattern: "docker desktop.exe", category: productive }
+
+    # --- Coding websites ---
+    - { match: domain, pattern: "github.com", category: productive }
+    - { match: domain, pattern: "gitlab.com", category: productive }
+    - { match: domain, pattern: "bitbucket.org", category: productive }
+    - { match: domain, pattern: "stackoverflow.com", category: productive }
+    - { match: domain, pattern: "developer.mozilla.org", category: productive }
+    - { match: domain, pattern: "chatgpt.com", category: productive }
+    - { match: domain, pattern: "claude.ai", category: productive }
+    - { match: domain, pattern: "replit.com", category: productive }
+    - { match: domain, pattern: "vercel.com", category: productive }
+
+    # --- Terminals ---
+    - { match: app, pattern: "cmd.exe", category: productive }
+    - { match: app, pattern: "powershell.exe", category: productive }
+    - { match: app, pattern: "pwsh.exe", category: productive }
+    - { match: app, pattern: "windowsterminal.exe", category: productive }
+    - { match: app, pattern: "wt.exe", category: productive }
+    - { match: app, pattern: "putty.exe", category: productive }
+    - { match: app, pattern: "mintty.exe", category: productive }         # Git Bash
+
+    # --- WhatsApp ---
+    - { match: app, pattern: "whatsapp*.exe", category: productive }
+    - { match: domain, pattern: "whatsapp.com", category: productive }
+
+    # --- Other work tools ---
+    - { match: app, pattern: "zoom.exe", category: productive }
+    - { match: domain, pattern: "zoom.us", category: productive }
+    - { match: app, pattern: "anydesk.exe", category: productive }
+    - { match: app, pattern: "teamviewer.exe", category: productive }
+    - { match: app, pattern: "tally*.exe", category: productive }
+    - { match: app, pattern: "acrord32.exe", category: productive }       # Adobe Reader
+    - { match: app, pattern: "acrobat.exe", category: productive }
+    - { match: app, pattern: "sumatrapdf.exe", category: productive }
+    - { match: domain, pattern: "linkedin.com", category: productive }
+
+    # --- Social media and entertainment ---
+    - { match: domain, pattern: "facebook.com", category: unproductive }
+    - { match: domain, pattern: "instagram.com", category: unproductive }
+    - { match: domain, pattern: "x.com", category: unproductive }
+    - { match: domain, pattern: "twitter.com", category: unproductive }
+    - { match: domain, pattern: "snapchat.com", category: unproductive }
+    - { match: domain, pattern: "tiktok.com", category: unproductive }
+    - { match: domain, pattern: "reddit.com", category: unproductive }
+    - { match: domain, pattern: "pinterest.com", category: unproductive }
+    - { match: domain, pattern: "threads.net", category: unproductive }
+    - { match: domain, pattern: "youtube.com", category: unproductive }
+    - { match: domain, pattern: "netflix.com", category: unproductive }
+    - { match: domain, pattern: "primevideo.com", category: unproductive }
+    - { match: domain, pattern: "hotstar.com", category: unproductive }
 
 overrides:
   departments: {}

@@ -63,13 +63,11 @@ public sealed class ConnectionWorker(
     {
         if (runtime.Api is not null) return true;
         var settings = AgentSettings.Load();
-        if (!Uri.TryCreate(settings.ServerUrl, UriKind.Absolute, out var url) || url.Scheme is not ("https" or "http"))
+        if (AgentSettings.ParseServerUrl(settings.ServerUrl) is not { } url)
         {
-            log.LogError("No valid server_url in {File}", AgentPaths.SettingsFile);
+            log.LogError("No valid server_url in {File} (must be https://, or http:// to localhost only)", AgentPaths.SettingsFile);
             return false;
         }
-        if (url.Scheme == "http" && !url.IsLoopback)
-            log.LogWarning("server_url is not HTTPS; use HTTPS in production");
         runtime.Api = new ApiClient(url) { Token = tokens.Load() };
         return true;
     }
@@ -203,7 +201,7 @@ public sealed class ConnectionWorker(
                 runtime.ApplyState(m);
                 break;
             case "state.changed":
-                runtime.ApplyStateChanged(m.State, m.LockEventId);
+                runtime.ApplyStateChanged(m.State, m.LockEventId, m.LockMessage);
                 break;
             case "config.updated" when m.Config is not null:
                 runtime.ApplyConfig(m.Config, m.ConfigVersion);

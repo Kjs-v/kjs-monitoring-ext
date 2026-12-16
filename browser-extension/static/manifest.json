@@ -4,7 +4,7 @@
   "version": "0.3.0",
   "description": "Records website name and time during working hours for the company monitoring system.",
   "minimum_chrome_version": "116",
-  "permissions": ["tabs", "idle", "alarms", "nativeMessaging"],
+  "permissions": ["tabs", "idle", "alarms", "nativeMessaging", "storage"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": {
     "default_title": "Work monitor",

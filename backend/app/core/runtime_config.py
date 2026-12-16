@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import json
 import logging
 import os
 import tempfile
@@ -53,9 +54,16 @@ class TrackingConfig(_Strict):
 
 class AttendanceConfig(_Strict):
     pause_break_types: list[str] = ["*"]
+    # CRM break types that are meetings: always paused, never locked, and counted as productive working time.
+    meeting_break_types: list[str] = ["meeting"]
+    # A lock whose unlock was approved for one of these reasons: the locked time counts as a meeting.
+    meeting_unlock_reasons: list[str] = ["meeting", "client_visit"]
+
+    def is_meeting(self, break_type: str | None) -> bool:
+        return (break_type or "") in self.meeting_break_types
 
     def pauses(self, break_type: str | None) -> bool:
-        return "*" in self.pause_break_types or (break_type or "") in self.pause_break_types
+        return "*" in self.pause_break_types or (break_type or "") in self.pause_break_types or self.is_meeting(break_type)
 
 
 class LockConfig(_Strict):
@@ -63,6 +71,11 @@ class LockConfig(_Strict):
     threshold_min: int = Field(20, ge=1, le=600)
     idle_lock_min: int = Field(0, ge=0, le=600)  # 0 = off
     idle_lock_always: bool = Field(False, strict=True)  # idle locks on a break, off duty and without the CRM too
+    # Idle time in working hours added up over the day: past this many minutes the laptop locks (0 = off) ...
+    idle_daily_limit_min: int = Field(0, ge=0, le=1440)
+    # ... and once over it, locks again after every this many more idle minutes since the last unlock.
+    idle_daily_step_min: int = Field(15, ge=1, le=600)
+    idle_daily_message: str = "Your idle time today is over {limit} minutes. Ask your admin to approve the unlock."
     escalate_after_min: int = Field(10, ge=1, le=1440)
     release_on_punch_out: bool = True
     lock_when_crm_unreachable: bool = False
@@ -75,6 +88,27 @@ class LockConfig(_Strict):
     def _non_empty(cls, v: list[str]) -> list[str]:
         if not v:
             raise ValueError("at least one reason is required")
+        return v
+
+    @field_validator("message", "idle_message")
+    @classmethod
+    def _formats(cls, v: str) -> str:
+        # Filled in with .format(threshold=...) for every laptop: a typo ("{treshold}", a lone "{") would otherwise
+        # pass here and break every /state and heartbeat.
+        try:
+            v.format(threshold=1)
+        except (KeyError, IndexError, ValueError, AttributeError, TypeError) as e:
+            raise ValueError(f"only {{threshold}} can be used here (write {{{{ and }}}} for braces): {e!r}") from None
+        return v
+
+    @field_validator("idle_daily_message")
+    @classmethod
+    def _daily_formats(cls, v: str) -> str:
+        # Filled in with .format(limit=...) when the daily idle lock fires: a typo would fail that lock and every /state.
+        try:
+            v.format(limit=1)
+        except (KeyError, IndexError, ValueError, AttributeError, TypeError) as e:
+            raise ValueError(f"only {{limit}} can be used here (write {{{{ and }}}} for braces): {e!r}") from None
         return v
 
 
@@ -180,16 +214,31 @@ def parse_config_text(text: str) -> tuple[MonitoringConfig, dict[str, Any]]:
     try:
         cfg = MonitoringConfig.model_validate(raw)
     except ValidationError as e:
-        raise ConfigError("Config validation failed", e.errors(include_url=False)) from e
+        raise ConfigError("Config validation failed", _errors(e)) from e
+    _check_payload(cfg, "Config")
     # Validate every override by building its effective config.
     base = cfg.model_dump(exclude={"overrides"})
     for scope, entries in (("departments", cfg.overrides.departments), ("employees", cfg.overrides.employees)):
         for name, ov in entries.items():
             try:
-                MonitoringConfig.model_validate(deep_merge(base, ov))
+                eff = MonitoringConfig.model_validate(deep_merge(base, ov))
             except ValidationError as e:
-                raise ConfigError(f"Invalid override overrides.{scope}.{name}", e.errors(include_url=False)) from e
+                raise ConfigError(f"Invalid override overrides.{scope}.{name}", _errors(e)) from e
+            _check_payload(eff, f"Override overrides.{scope}.{name}")
     return cfg, raw
+
+
+def _errors(e: ValidationError) -> list[dict[str, Any]]:
+    """The errors as JSON can carry them (a validator's ValueError becomes its text)."""
+    return json.loads(e.json(include_url=False))
+
+
+def _check_payload(cfg: MonitoringConfig, what: str) -> None:
+    """What every laptop is sent must be buildable, or the file is refused (not every /state failing later)."""
+    try:
+        cfg.agent_payload()
+    except Exception as e:  # noqa: BLE001
+        raise ConfigError(f"{what}: the laptop settings can't be built: {e!r}") from e
 
 
 Listener = Callable[["RuntimeConfig"], Awaitable[None]]

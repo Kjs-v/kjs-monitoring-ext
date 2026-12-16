@@ -1,14 +1,20 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field
+
+from app.core.text import db_safe
+
+# Free text that is stored: no NUL (Postgres refuses it: a 500) and no lone surrogate (not UTF-8). Cleaned BEFORE
+# the str check: pydantic refuses a lone surrogate itself (a whole batch lost for one broken window title).
+DbStr = Annotated[str, BeforeValidator(lambda v: db_safe(v) if isinstance(v, str) else v)]
 
 
 # ---- agent -------------------------------------------------------------------
 class RegisterIn(BaseModel):
     enroll_token: str
-    hostname: str = Field(max_length=200)
-    agent_version: str | None = Field(default=None, max_length=50)
+    hostname: DbStr = Field(max_length=200)
+    agent_version: DbStr | None = Field(default=None, max_length=50)
 
 
 class AgentStateOut(BaseModel):
@@ -16,6 +22,7 @@ class AgentStateOut(BaseModel):
     state: str
     lock_event_id: int | None = None
     lock_status: str | None = None
+    lock_message: str | None = None
     config: dict[str, Any]
     config_version: str
     server_time: datetime
@@ -26,7 +33,7 @@ class RegisterOut(AgentStateOut):
 
 
 class HeartbeatIn(BaseModel):
-    agent_version: str | None = Field(default=None, max_length=50)
+    agent_version: DbStr | None = Field(default=None, max_length=50)
     tray_alive: bool = True
     queue_len: int = 0
 
@@ -41,10 +48,10 @@ class EventIn(BaseModel):
     source: Literal["app", "web"]
     started_at: AwareDatetime
     ended_at: AwareDatetime
-    app_name: str | None = Field(default=None, max_length=500)
-    window_title: str | None = Field(default=None, max_length=2000)
-    domain: str | None = Field(default=None, max_length=500)
-    url: str | None = Field(default=None, max_length=4000)
+    app_name: DbStr | None = Field(default=None, max_length=500)
+    window_title: DbStr | None = Field(default=None, max_length=2000)
+    domain: DbStr | None = Field(default=None, max_length=500)
+    url: DbStr | None = Field(default=None, max_length=4000)
     is_idle: bool = False
 
 
@@ -54,14 +61,14 @@ class EventsIn(BaseModel):
 
 class OpenItemIn(BaseModel):
     kind: Literal["window", "tab", "program"]
-    item: str
+    item: DbStr
     started_at: AwareDatetime
     ended_at: AwareDatetime
     # too long texts are cut, not refused: one odd title must never drop the whole upload
-    app_name: str | None = None
-    title: str | None = None
-    domain: str | None = None
-    url: str | None = None
+    app_name: DbStr | None = None
+    title: DbStr | None = None
+    domain: DbStr | None = None
+    url: DbStr | None = None
     system: bool = False
     sound_sec: int = Field(default=0, ge=0, le=10**9)
 
@@ -87,8 +94,8 @@ class LockEventOut(BaseModel):
 
 class UnlockRequestIn(BaseModel):
     lock_event_id: int
-    reason_code: str = Field(max_length=50)
-    reason_text: str | None = Field(default=None, max_length=1000)
+    reason_code: DbStr = Field(max_length=50)
+    reason_text: DbStr | None = Field(default=None, max_length=1000)
 
 
 class UnlockRequestOut(BaseModel):
@@ -100,12 +107,12 @@ class UnlockRequestOut(BaseModel):
 # ---- decisions ---------------------------------------------------------------
 class DecisionIn(BaseModel):
     decision: Literal["approved", "rejected"]
-    comment: str | None = Field(default=None, max_length=1000)
+    comment: DbStr | None = Field(default=None, max_length=1000)
 
 
 # ---- admin -------------------------------------------------------------------
 class LoginIn(BaseModel):
-    email: str
+    email: DbStr
     password: str
 
 
@@ -118,14 +125,24 @@ class TokenOut(BaseModel):
 
 class EnrollTokenIn(BaseModel):
     crm_employee_id: str
-    valid_hours: int = Field(default=72, ge=1, le=24 * 30)
+    # None = the link never expires. It still works only once, and an admin can cancel it while unused.
+    valid_hours: int | None = Field(default=72, ge=1, le=24 * 365 * 10)
 
 
 class EnrollTokenOut(BaseModel):
     enroll_token: str
     crm_employee_id: str
-    expires_at: datetime
+    expires_at: datetime | None  # None = never expires
     install_command: str
+
+
+class OpenEnrollTokenOut(BaseModel):
+    """A link not used yet and not expired. The link itself is never kept (only its hash), so it cannot be shown again."""
+
+    id: int
+    crm_employee_id: str
+    created_at: datetime
+    expires_at: datetime | None
 
 
 class ConfigIn(BaseModel):
@@ -133,4 +150,4 @@ class ConfigIn(BaseModel):
 
 
 class ResolveIn(BaseModel):
-    note: str | None = None
+    note: DbStr | None = None

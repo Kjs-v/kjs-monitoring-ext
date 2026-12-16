@@ -1,10 +1,11 @@
 """Endpoints called by the company CRM (`X-Api-Key`; decisions also send `X-Actor: <CRM employee id>`)."""
 
-from datetime import date, datetime
+from datetime import date
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
+from pydantic import AwareDatetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,7 +33,7 @@ async def team_day(date_: date = Query(alias="date"), db: AsyncSession = DB):
 
 
 @router.get("/alerts")
-async def alerts(since: datetime | None = None, open_only: bool = False, db: AsyncSession = DB):
+async def alerts(since: AwareDatetime | None = None, open_only: bool = False, db: AsyncSession = DB):
     return {"alerts": await common.alerts_since(db, since, None, open_only)}
 
 

@@ -83,6 +83,20 @@ async def working_intervals(db: AsyncSession, employee: Employee, start: datetim
     return clip(sorted(result, key=lambda i: i.start), start, end)
 
 
+async def meeting_intervals(db: AsyncSession, employee: Employee, start: datetime, end: datetime) -> list[Interval]:
+    """Times inside [start, end) when the employee was punched in and in a meeting (a break of a meeting type)."""
+    cfg = get_runtime_config().effective(employee.department, employee.crm_employee_id)
+    result: list[Interval] = []
+    for ws in await _sessions(db, employee.id, start, end):
+        session_end = ws.punch_out_at or end
+        for b in ws.breaks:
+            if cfg.attendance.is_meeting(b.type):
+                s, e = max(b.start_at, ws.punch_in_at), min(b.end_at or end, session_end)
+                if e > s:
+                    result.append(Interval(s, e))
+    return clip(sorted(result, key=lambda i: i.start), start, end)
+
+
 async def attendance_state(db: AsyncSession, employee: Employee, at: datetime | None = None) -> DeviceState:
     at = at or utcnow()
     cfg = get_runtime_config().effective(employee.department, employee.crm_employee_id)
@@ -102,7 +116,7 @@ async def attendance_state(db: AsyncSession, employee: Employee, at: datetime | 
         return DeviceState.OFF_DUTY
     for b in ws.breaks:
         if b.start_at <= at and (b.end_at is None or b.end_at > at) and cfg.attendance.pauses(b.type):
-            return DeviceState.BREAK
+            return DeviceState.MEETING if cfg.attendance.is_meeting(b.type) else DeviceState.BREAK
     return DeviceState.WORKING
 
 

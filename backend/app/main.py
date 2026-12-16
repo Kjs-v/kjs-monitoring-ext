@@ -1,9 +1,13 @@
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
 from app.api import admin, agent, crm, crm_monitor, ws
 from app.core.db import create_all, get_engine
@@ -53,6 +57,13 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> Response:
+        # FastAPI's own 422, but ASCII-escaped: it repeats the input, and half an emoji in it (not UTF-8) made the
+        # answer itself fail (a 500).
+        body = json.dumps({"detail": jsonable_encoder(exc.errors())}, ensure_ascii=True, separators=(",", ":"))
+        return Response(body, status_code=422, media_type="application/json")
+
     # Config file changes are pushed to the laptops connected to this worker.
     get_runtime_config().on_change(ws.push_config_to_local_agents)
 

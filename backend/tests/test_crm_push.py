@@ -75,12 +75,15 @@ async def test_an_event_for_someone_still_unknown_is_not_used_up(app_client, db)
     await seed_people(app_client)
     await app_client.post("/api/crm/attendance/push", headers=CRM_HEADERS,
                           json={"changes": [_change("crm-10", "GHOST", "punch_in", ago(1))]})
-    assert (await db.scalar(select(CrmEvent).where(CrmEvent.crm_event_id == "crm-10"))) is None
-    # Once the person exists, the same event (from the poll or /events) still applies
+    kept = await db.scalar(select(CrmEvent).where(CrmEvent.crm_event_id == "crm-10"))
+    assert kept is not None and kept.applied_at is None  # kept for later, not applied (O17)
+    # Once the person exists (the push of the same event learns them first), it applies, once
     app_client.fake_crm.people.append(CrmEmployee(employee_id="GHOST", name="Late Sync"))
     r = await app_client.post("/api/crm/attendance/push", headers=CRM_HEADERS,
                               json={"changes": [_change("crm-10", "GHOST", "punch_in", ago(1))]})
-    assert r.json()["applied"] == 1
+    assert r.status_code == 200
+    ghost = await db.scalar(select(Employee).where(Employee.crm_employee_id == "GHOST"))
+    assert len((await db.scalars(select(WorkSession).where(WorkSession.employee_id == ghost.id))).all()) == 1
 
 
 async def test_the_poll_also_learns_new_people_first(app_client, db):
