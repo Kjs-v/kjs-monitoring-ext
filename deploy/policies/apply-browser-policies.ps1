@@ -35,8 +35,8 @@ foreach ($b in $browsers) {
         Remove-ItemProperty -Path $force -Name $slot -ErrorAction SilentlyContinue
         continue
     }
-    New-Item -Force $key | Out-Null
-    New-Item -Force $force | Out-Null
+    # Create the keys only if missing: New-Item -Force on an existing key wipes the policies already in it
+    foreach ($k in $key, $force) { if (-not (Test-Path $k)) { New-Item -Force $k | Out-Null } }
     Set-ItemProperty $key $b.Private 1 -Type DWord                 # 1 = private browsing disabled
     Set-ItemProperty $key "BrowserGuestModeEnabled" 0 -Type DWord
     Set-ItemProperty $key $b.AddProfile 0 -Type DWord

@@ -58,7 +58,7 @@ export function Config() {
             <button className="btn-secondary" disabled={!dirty || busy} onClick={() => (setText(cfg.data!.yaml), setCheck(null))}>
               Discard changes
             </button>
-            <button className="btn-secondary" disabled={busy} onClick={() => void validate()}>
+            <button className="btn-secondary" disabled={busy} onClick={() => validate().catch((e) => setError(e instanceof Error ? e.message : "Validation failed"))}>
               Validate
             </button>
             <button className="btn-primary" disabled={!dirty || busy} onClick={() => void save()}>

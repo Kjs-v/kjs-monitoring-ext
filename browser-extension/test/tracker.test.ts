@@ -114,4 +114,40 @@ describe("Tracker", () => {
     t.switchTo(null, sec(10));
     expect(t.take()[0].title).toHaveLength(2000);
   });
+
+  it("after a long gap (sleep) closes the span at lastSeen and does not continue it", () => {
+    const t = new Tracker();
+    t.setTracking(true, sec(0), tab("https://a.com"));
+    t.touch(sec(30));
+    t.cut(sec(30 + 2 * 3600));
+    expect(t.take().map((e) => [e.started_at, e.ended_at])).toEqual([[new Date(sec(0)).toISOString(), new Date(sec(30)).toISOString()]]);
+    expect(t.isOpen).toBe(false);
+    t.switchTo(tab("https://a.com"), sec(2 * 3600 + 40)); // same tab after wake: a new span from now
+    t.switchTo(null, sec(2 * 3600 + 60));
+    expect(t.take().map((e) => e.started_at)).toEqual([new Date(sec(2 * 3600 + 40)).toISOString()]);
+  });
+
+  it("a gap is also noticed by switchTo and setTracking", () => {
+    const t = new Tracker();
+    t.setTracking(true, sec(0), tab("https://a.com"));
+    t.touch(sec(20));
+    t.switchTo(tab("https://b.com"), sec(1000));
+    t.touch(sec(1010));
+    t.setTracking(false, sec(2000), null);
+    expect(t.take().map((e) => [e.domain, e.started_at, e.ended_at])).toEqual([
+      ["a.com", new Date(sec(0)).toISOString(), new Date(sec(20)).toISOString()],
+      ["b.com", new Date(sec(1000)).toISOString(), new Date(sec(1010)).toISOString()],
+    ]);
+  });
+
+  it("normal 30 s cuts are unchanged", () => {
+    const t = new Tracker();
+    t.setTracking(true, sec(0), tab("https://a.com"));
+    t.touch(sec(10));
+    t.cut(sec(30));
+    t.cut(sec(60));
+    t.cut(sec(150)); // 90 s since the last tick: not yet a gap
+    expect(t.take().map((e) => e.ended_at)).toEqual([sec(30), sec(60), sec(150)].map((x) => new Date(x).toISOString()));
+    expect(t.isOpen).toBe(true);
+  });
 });

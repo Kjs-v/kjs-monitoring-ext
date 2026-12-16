@@ -74,6 +74,7 @@ internal sealed class TrayContext : ApplicationContext
             {
                 DeviceStates.Working => ("working", "Monitoring (working time)"),
                 DeviceStates.Break => ("break", "On break – not monitoring"),
+                DeviceStates.Meeting => ("meeting", "In a meeting – not monitoring"),
                 _ => ("off", "Off duty – not monitoring"),
             };
         SetIcon(key, text);
@@ -116,6 +117,7 @@ internal sealed class TrayContext : ApplicationContext
             {
                 "working" => Color.FromArgb(22, 163, 74),
                 "break" => Color.FromArgb(234, 179, 8),
+                "meeting" => Color.FromArgb(37, 99, 235),
                 "locked" => Color.FromArgb(220, 38, 38),
                 _ => Color.FromArgb(156, 163, 175),
             };

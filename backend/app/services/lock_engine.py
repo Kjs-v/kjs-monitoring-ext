@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import utcnow
 from app.core.runtime_config import get_runtime_config
 from app.models import (
+    ActivityEvent,
     AdminUser,
     Device,
     DeviceState,
@@ -94,7 +95,8 @@ async def evaluate_gap(
         return LockDecision("none", None, 0.0, "below_threshold")
 
     always = idle and cfg.lock.idle_lock_always  # only the idle time decides
-    # Make sure breaks / punch-outs during the gap are known before deciding.
+    # Make sure breaks / punch-outs during the gap are known before deciding. This ends our transaction before the
+    # call to the CRM (no connection held while it answers), so everything below reads the database afresh.
     fresh = await refresh_employee(db, crm, emp, closed_at - timedelta(hours=12), reopened_at)
     if not fresh and not always and not cfg.lock.lock_when_crm_unreachable:
         log.warning("Skipping lock for device %s: CRM unreachable", device.id)
@@ -108,17 +110,28 @@ async def evaluate_gap(
     if device.revoked_at is not None:  # removed while we waited for the CRM: it could never ask to unlock
         return LockDecision("none", None, gap, "revoked")
     current = await attendance_state(db, emp, now)
-    if current != DeviceState.WORKING and not always:
-        # Not working right now (break / punched out): log the gap, don't lock.
+    if current != DeviceState.WORKING and (not always or current == DeviceState.MEETING):
+        # Not working right now (break / punched out): log the gap, don't lock. In a meeting never, even with
+        # idle_lock_always: the laptop may be shut or left on the desk.
         le = LockEvent(
-            device_id=device.id, closed_at=closed_at, reopened_at=reopened_at, working_gap_min=gap, status=LockStatus.RECORDED
+            device_id=device.id,
+            closed_at=closed_at,
+            reopened_at=reopened_at,
+            working_gap_min=gap,
+            status=LockStatus.RECORDED,
+            kind=kind,
         )
         db.add(le)
         await db.commit()
         return LockDecision("none", le.id, gap, "not_working_now")
 
     le = LockEvent(
-        device_id=device.id, closed_at=closed_at, reopened_at=reopened_at, working_gap_min=gap, status=LockStatus.LOCKED
+        device_id=device.id,
+        closed_at=closed_at,
+        reopened_at=reopened_at,
+        working_gap_min=gap,
+        status=LockStatus.LOCKED,
+        kind=kind,
     )
     db.add(le)
     device.state = DeviceState.LOCKED
@@ -179,7 +192,11 @@ async def request_unlock(
 
 
 async def can_decide(db: AsyncSession, admin: AdminUser | None, crm_actor: Employee | None, employee: Employee) -> bool:
+    # Nobody approves their own unlock: not an owner / HR / IT account linked to them, not themselves as their own
+    # backup approver in the CRM.
     if admin is not None:
+        if admin.employee_id is not None and admin.employee_id == employee.id:
+            return False
         if admin.role in (Role.OWNER, Role.HR, Role.IT):
             return True
         return (
@@ -192,6 +209,8 @@ async def can_decide(db: AsyncSession, admin: AdminUser | None, crm_actor: Emplo
             )
         )
     if crm_actor is not None:
+        if crm_actor.id == employee.id:
+            return False
         if crm_actor.id in (employee.manager_id, employee.backup_approver_id):
             return True
         linked = await db.scalar(select(AdminUser).where(AdminUser.employee_id == crm_actor.id, AdminUser.active.is_(True)))
@@ -303,3 +322,98 @@ async def escalate_pending(db: AsyncSession) -> int:
         await db.commit()  # one at a time: never holds two people's locks
     await db.commit()
     return count
+
+
+async def _idle_seconds(db: AsyncSession, device_ids: list[int], start: datetime, upto: datetime) -> float:
+    """Idle time (no mouse or keyboard) stored between start and upto. Only working time is ever stored, so breaks and
+    time off duty never count."""
+    rows = await db.execute(
+        select(ActivityEvent.started_at, ActivityEvent.ended_at).where(
+            ActivityEvent.device_id.in_(device_ids),
+            ActivityEvent.source == "app",
+            ActivityEvent.is_idle.is_(True),
+            ActivityEvent.started_at < upto,
+            ActivityEvent.ended_at > start,
+        )
+    )
+    return sum(max(0.0, (min(t, upto) - max(s, start)).total_seconds()) for s, t in rows)
+
+
+async def check_daily_idle(db: AsyncSession, device: Device) -> LockDecision:
+    """The daily idle rule, after each activity upload: idle time added up over the day past lock.idle_daily_limit_min
+    locks the laptop. Someone unlocked while already over the limit is locked again after lock.idle_daily_step_min more
+    idle minutes counted from that unlock (whichever lock it was: a 15-minute idle lock at the same moment counts too,
+    so nobody is locked twice for the same minutes)."""
+    emp = await db.get(Employee, device.employee_id)
+    assert emp is not None
+    cfg = get_runtime_config().effective(emp.department, emp.crm_employee_id)
+    limit, step = cfg.lock.idle_daily_limit_min, cfg.lock.idle_daily_step_min
+    if not cfg.lock.enabled or limit <= 0:
+        return LockDecision("none", None, 0.0, "lock_disabled")
+    now = utcnow()
+    local = now.astimezone(cfg.tz)
+    start = datetime.combine(local.date(), datetime.min.time(), tzinfo=cfg.tz).astimezone(now.tzinfo)
+    # One upload after the other for this laptop: two at once must not both lock.
+    await db.execute(select(Device.id).where(Device.id == device.id).with_for_update())
+    await db.refresh(device)
+    if device.revoked_at is not None:
+        return LockDecision("none", None, 0.0, "revoked")
+    ids = list((await db.scalars(select(Device.id).where(Device.employee_id == emp.id))).all())
+    total = await _idle_seconds(db, ids, start, now) / 60
+    if total < limit:
+        return LockDecision("none", None, round(total, 1), "below_threshold")
+    if await db.scalar(
+        select(LockEvent.id).where(LockEvent.device_id == device.id, LockEvent.status.in_(OPEN_STATUSES)).limit(1)
+    ):
+        return LockDecision("none", None, round(total, 1), "already_locked")
+    last = await db.scalar(
+        select(LockEvent)
+        .where(LockEvent.device_id.in_(ids), LockEvent.unlocked_at.is_not(None), LockEvent.unlocked_at >= start)
+        .order_by(LockEvent.unlocked_at.desc())
+        .limit(1)
+    )
+    if last is not None:
+        at_unlock = await _idle_seconds(db, ids, start, last.unlocked_at) / 60
+        if at_unlock >= limit and total - at_unlock < step:
+            return LockDecision("none", None, round(total, 1), "below_step")
+    if await attendance_state(db, emp, now) != DeviceState.WORKING:
+        return LockDecision("none", None, round(total, 1), "not_working_now")
+
+    gap = round(total, 1)
+    le = LockEvent(
+        device_id=device.id,
+        closed_at=now,
+        reopened_at=now,
+        working_gap_min=gap,
+        status=LockStatus.LOCKED,
+        kind="idle_daily",
+    )
+    db.add(le)
+    device.state = DeviceState.LOCKED
+    await db.flush()
+    audit(
+        db,
+        "system",
+        "device_locked",
+        f"device:{device.id}",
+        data={"idle_today_min": gap, "limit_min": limit, "lock_event_id": le.id, "kind": "idle_daily"},
+    )
+    await db.commit()
+    try:  # lost (Redis down)? The lock is saved: the laptop sees it at its next /state.
+        await hub.send(
+            device.id,
+            {
+                "type": "state.changed",
+                "state": DeviceState.LOCKED,
+                "lock_event_id": le.id,
+                "lock_message": daily_idle_message(cfg),
+                "at": now.isoformat(),
+            },
+        )
+    except Exception:
+        log.exception("daily idle lock not pushed to device %s", device.id)
+    return LockDecision("lock", le.id, gap, "locked")
+
+
+def daily_idle_message(cfg) -> str:
+    return cfg.lock.idle_daily_message.format(limit=cfg.lock.idle_daily_limit_min)

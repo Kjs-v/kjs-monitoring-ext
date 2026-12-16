@@ -1,11 +1,12 @@
 """Dashboard endpoints (`Authorization: Bearer <jwt>`)."""
 
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
+from pydantic import AwareDatetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -30,6 +31,7 @@ from app.models import (
     Screenshot,
 )
 from app.services.alerts import audit
+from app.services.devices import revoke_device as revoke_device_
 from app.services.lock_engine import LockError, decide
 from app.services.open_items import day_items
 from app.services.reports import day_bounds
@@ -118,9 +120,7 @@ async def revoke_device(device_id: int, request: Request, admin: AdminUser = Ful
     d = await db.get(Device, device_id)
     if d is None:
         raise HTTPException(404, "device not found")
-    d.revoked_at = utcnow()
-    audit(db, f"admin:{admin.id}", "revoke_device", f"device:{d.id}", ip=client_ip(request))
-    await db.commit()
+    await revoke_device_(db, d, f"admin:{admin.id}", ip=client_ip(request))
     return {"ok": True}
 
 
@@ -128,7 +128,7 @@ async def revoke_device(device_id: int, request: Request, admin: AdminUser = Ful
 async def create_enroll_token(body: EnrollTokenIn, request: Request, admin: AdminUser = FullAdmin, db: AsyncSession = DB):
     emp = await common.employee_by_crm_id(db, body.crm_employee_id)
     token = new_token(18)
-    expires = utcnow() + timedelta(hours=body.valid_hours)
+    expires = None if body.valid_hours is None else utcnow() + timedelta(hours=body.valid_hours)
     db.add(EnrollToken(token_hash=hash_token(token), employee_id=emp.id, created_by=admin.id, expires_at=expires))
     audit(db, f"admin:{admin.id}", "create_enroll_token", f"employee:{emp.crm_employee_id}", ip=client_ip(request))
     await db.commit()
@@ -305,7 +305,7 @@ async def decide_unlock(request_id: int, body: DecisionIn, request: Request, adm
 
 
 @router.get("/alerts")
-async def alerts(since: datetime | None = None, open_only: bool = True, admin: AdminUser = Admin, db: AsyncSession = DB):
+async def alerts(since: AwareDatetime | None = None, open_only: bool = True, admin: AdminUser = Admin, db: AsyncSession = DB):
     return {"alerts": await common.alerts_since(db, since, await visible_employee_ids(db, admin), open_only)}
 
 

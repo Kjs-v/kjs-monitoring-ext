@@ -240,9 +240,9 @@ async def test_a_lost_unlock_message_is_sent_again(app_client, monkeypatch):
     async def ok(device_id, message):
         sent.append((device_id, message["state"]))
 
-    monkeypatch.setattr("app.api.crm_monitor.hub.send", down)
+    monkeypatch.setattr("app.services.devices.hub.send", down)
     assert (await app_client.post(path, headers=OWNER)).status_code == 200  # removed all the same
-    monkeypatch.setattr("app.api.crm_monitor.hub.send", ok)
+    monkeypatch.setattr("app.services.devices.hub.send", ok)
     assert (await app_client.post(path, headers=OWNER)).status_code == 200
     assert sent == [(reg["device_id"], "OFF_DUTY")]
 
@@ -259,7 +259,7 @@ async def test_removing_again_frees_a_laptop_removed_elsewhere(app_client, monke
     async def ok(device_id, message):
         sent.append(message["state"])
 
-    monkeypatch.setattr("app.api.crm_monitor.hub.send", ok)
+    monkeypatch.setattr("app.services.devices.hub.send", ok)
     assert (await app_client.post(f"/api/crm/devices/{reg['device_id']}/revoke", headers=OWNER)).status_code == 200
     assert sent == ["OFF_DUTY"]
     async with dbmod.session_factory()() as db:
@@ -356,3 +356,55 @@ async def test_a_removed_laptops_connection_unlocks_it_before_closing(app_client
     ws.headers = {k.lower(): v for k, v in dev.items()}
     await agent_ws(ws)
     assert ws.closed == 4401 and ws.sent[-1]["type"] == "state.changed" and ws.sent[-1]["state"] == "OFF_DUTY"
+
+
+async def test_a_laptop_link_that_never_expires(app_client):
+    await _setup(app_client)
+    r = await app_client.post("/api/crm/enroll-tokens", headers=OWNER, json={"crm_employee_id": "EMP-2", "valid_hours": None})
+    assert r.status_code == 200 and r.json()["expires_at"] is None
+    token = r.json()["enroll_token"]
+    async with dbmod.session_factory()() as db:  # years later, still good
+        from app.models import EnrollToken
+        t = await db.scalar(select(EnrollToken).order_by(EnrollToken.id.desc()).limit(1))
+        t.created_at = now() - timedelta(days=3000)
+        await db.commit()
+    r = await app_client.post("/api/agent/register", json={"enroll_token": token, "hostname": "OLD-LINK"})
+    assert r.status_code == 200, r.text
+    r = await app_client.post("/api/agent/register", json={"enroll_token": token, "hostname": "AGAIN"})
+    assert r.status_code == 401  # still only once
+
+
+async def test_a_laptop_link_with_custom_hours(app_client):
+    await _setup(app_client)
+    r = await app_client.post("/api/crm/enroll-tokens", headers=OWNER, json={"crm_employee_id": "EMP-2", "valid_hours": 24 * 90})
+    assert r.status_code == 200
+    from datetime import datetime
+    left = datetime.fromisoformat(r.json()["expires_at"]) - now()
+    assert timedelta(days=89) < left <= timedelta(days=90)
+    for bad in (0, -5, 24 * 365 * 10 + 1):
+        r = await app_client.post("/api/crm/enroll-tokens", headers=OWNER, json={"crm_employee_id": "EMP-2", "valid_hours": bad})
+        assert r.status_code == 422
+
+
+async def test_open_laptop_links_can_be_listed_and_cancelled(app_client):
+    await _setup(app_client)
+    body = {"crm_employee_id": "EMP-2", "valid_hours": None}
+    a = (await app_client.post("/api/crm/enroll-tokens", headers=OWNER, json=body)).json()
+    await app_client.post("/api/crm/enroll-tokens", headers=OWNER, json={"crm_employee_id": "EMP-3", "valid_hours": 1})
+    assert (await app_client.get("/api/crm/enroll-tokens", headers=NOBODY)).status_code == 403
+    r = await app_client.get("/api/crm/enroll-tokens", headers=OWNER)
+    assert r.status_code == 200
+    links = r.json()
+    assert [x["crm_employee_id"] for x in links] == ["EMP-3", "EMP-2"]  # the one used by _setup is not listed
+    never = next(x for x in links if x["crm_employee_id"] == "EMP-2")
+    assert never["expires_at"] is None and "enroll_token" not in never
+
+    assert (await app_client.post(f"/api/crm/enroll-tokens/{never['id']}/cancel", headers=NOBODY)).status_code == 403
+    r = await app_client.post(f"/api/crm/enroll-tokens/{never['id']}/cancel", headers=OWNER)
+    assert r.status_code == 200
+    assert (await app_client.post(f"/api/crm/enroll-tokens/{never['id']}/cancel", headers=OWNER)).status_code == 404
+    r = await app_client.post("/api/agent/register", json={"enroll_token": a["enroll_token"], "hostname": "X"})
+    assert r.status_code == 401  # a cancelled link no longer works
+    assert [x["crm_employee_id"] for x in (await app_client.get("/api/crm/enroll-tokens", headers=OWNER)).json()] == ["EMP-3"]
+    async with dbmod.session_factory()() as db:
+        assert await db.scalar(select(AuditLog).where(AuditLog.action == "cancel_enroll_token"))

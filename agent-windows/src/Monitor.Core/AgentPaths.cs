@@ -25,6 +25,14 @@ public static class AgentPaths
     public static string ShotsDir => Directory.CreateDirectory(Path.Combine(DataDir, "shots")).FullName;
     public static string LogsDir => Directory.CreateDirectory(Path.Combine(DataDir, "logs")).FullName;
 
-    /// <summary>True when MONITOR_AGENT_DEV=1: skips pipe caller checks so the parts can run from separate bin folders.</summary>
+    /// <summary>
+    /// True when MONITOR_AGENT_DEV=1 in a Debug build: skips pipe caller checks so the parts can run from separate
+    /// bin folders. Always false in Release: the tray and native host inherit the user's environment, so a user could
+    /// otherwise switch the checks off.
+    /// </summary>
+#if DEBUG
     public static bool DevMode => Environment.GetEnvironmentVariable("MONITOR_AGENT_DEV") == "1";
+#else
+    public static bool DevMode => false;
+#endif
 }

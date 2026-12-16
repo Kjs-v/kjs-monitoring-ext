@@ -21,6 +21,8 @@ export interface ActiveTab {
 
 const MAX_TITLE = 2000;
 const MAX_LINK = 1000;
+/** No alarm tick or event for longer than this: the computer slept or the worker was stopped. */
+export const MAX_GAP_MS = 90_000;
 
 /** http(s) host without a leading "www.", lower case. Internal pages (chrome://, edge://, file:, extensions) → null. */
 export function domainOf(url: string | undefined): string | null {
@@ -49,6 +51,7 @@ export class Tracker {
   private links = false;
   private buffer: WebEvent[] = [];
   private tracking = false;
+  private lastSeen: number | null = null;
 
   constructor(
     private readonly minSpanMs = 1000,
@@ -67,6 +70,24 @@ export class Tracker {
     return this.links;
   }
 
+  /** A span is open (the next cut() continues it). */
+  get isOpen(): boolean {
+    return this.current !== null;
+  }
+
+  /** Copy of the finished spans not taken yet (to keep them across a service-worker restart). */
+  peek(): WebEvent[] {
+    return [...this.buffer];
+  }
+
+  /**
+   * The worker was alive at `now` (alarm tick or browser event). cut/switchTo/setTracking call it too,
+   * after checking the gap since the previous one.
+   */
+  touch(now: number): void {
+    this.lastSeen = now;
+  }
+
   /** tracking.record_links, from the agent. Switching it off also drops links not sent yet. */
   setLinks(on: boolean): void {
     this.links = on;
@@ -77,6 +98,7 @@ export class Tracker {
 
   /** Server state from the agent: record only while tracking (WORKING). */
   setTracking(on: boolean, now: number, tab: ActiveTab | null): void {
+    this.checkGap(now);
     if (!on) {
       this.close(now);
       this.tracking = false;
@@ -88,6 +110,7 @@ export class Tracker {
 
   /** Called whenever the active tab, its URL/title, window focus or idle state may have changed. */
   switchTo(tab: ActiveTab | null, now: number): void {
+    this.checkGap(now);
     const domain = tab ? domainOf(tab.url) : null;
     const title = (tab?.title ?? "").slice(0, MAX_TITLE);
     const url = this.links && tab ? linkOf(tab.url) : null;
@@ -99,6 +122,7 @@ export class Tracker {
 
   /** Periodic flush: close the open span at `now` and continue it as a new span. */
   cut(now: number): void {
+    this.checkGap(now);
     const c = this.current;
     if (!c || now - c.start < this.minSpanMs) return;
     this.close(now);
@@ -116,6 +140,12 @@ export class Tracker {
   restore(events: WebEvent[]): void {
     this.buffer = [...events, ...this.buffer];
     this.trim();
+  }
+
+  /** After a long silence (sleep), the open span ends when the worker was last alive, not now. */
+  private checkGap(now: number): void {
+    if (this.lastSeen !== null && now - this.lastSeen > MAX_GAP_MS) this.close(this.lastSeen);
+    this.touch(now);
   }
 
   private close(now: number): void {

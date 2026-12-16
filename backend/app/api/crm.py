@@ -1,10 +1,11 @@
 """Endpoints called by the company CRM (`X-Api-Key`; decisions also send `X-Actor: <CRM employee id>`)."""
 
-from datetime import date, datetime
+from datetime import date
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
+from pydantic import AwareDatetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,7 +33,7 @@ async def team_day(date_: date = Query(alias="date"), db: AsyncSession = DB):
 
 
 @router.get("/alerts")
-async def alerts(since: datetime | None = None, open_only: bool = False, db: AsyncSession = DB):
+async def alerts(since: AwareDatetime | None = None, open_only: bool = False, db: AsyncSession = DB):
     return {"alerts": await common.alerts_since(db, since, None, open_only)}
 
 
@@ -49,11 +50,14 @@ async def report_range(employee_id: str, from_: date = Query(alias="from"), to: 
 
 
 @router.get("/unlock-requests")
-async def list_unlock_requests(status: str = "pending", manager_id: str | None = None, db: AsyncSession = DB):
+async def list_unlock_requests(
+    status: str = "pending", manager_id: str | None = None, since: AwareDatetime | None = None, db: AsyncSession = DB
+):
+    """since: only requests decided at or after it (the CRM's meetings job asks for the last week, not all of them)."""
     approver = None
     if manager_id:
         approver = (await common.employee_by_crm_id(db, manager_id)).id
-    return {"requests": await common.unlock_requests(db, status, None, approver)}
+    return {"requests": await common.unlock_requests(db, status, None, approver, since)}
 
 
 @router.post("/unlock-requests/{request_id}/decision")

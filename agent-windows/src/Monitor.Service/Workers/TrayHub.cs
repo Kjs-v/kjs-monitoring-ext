@@ -6,7 +6,7 @@ using Monitor.Core;
 using Monitor.Core.Api;
 using Monitor.Core.Ipc;
 using Monitor.Core.Storage;
-using Monitor.Service.Native;
+using Monitor.Core.Tracking;
 
 namespace Monitor.Service.Workers;
 
@@ -25,6 +25,8 @@ public sealed class TrayHub : BackgroundService
     private readonly Signals _signals;
     private readonly ILogger<TrayHub> _log;
     private readonly ConcurrentDictionary<Client, byte> _clients = new();
+    private readonly TrackingWindow _window = new();
+    private readonly SentSpans _sent = new();
     private readonly string _installDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\');
 
     public TrayHub(AgentRuntime runtime, LocalStore store, GapWorker gaps, OpenItemQueue openItems, Signals signals, ILogger<TrayHub> log)
@@ -35,7 +37,11 @@ public sealed class TrayHub : BackgroundService
         _openItems = openItems;
         _signals = signals;
         _log = log;
-        _runtime.Changed += () => _ = BroadcastAsync();
+        _runtime.Changed += () =>
+        {
+            _window.Observe(_runtime.Tracking, DateTimeOffset.UtcNow);
+            _ = BroadcastAsync();
+        };
     }
 
     public bool TrayConnected => _clients.Keys.Any(c => c.Role == "tray");
@@ -113,6 +119,7 @@ public sealed class TrayHub : BackgroundService
                 _log.LogWarning("Rejected pipe client from outside the install folder");
                 return;
             }
+            var clientPid = PipePeer.ClientProcessId(pipe);
             using var channel = new PipeChannel(pipe);
             var client = new Client(channel, expected);
             try
@@ -121,8 +128,12 @@ public sealed class TrayHub : BackgroundService
                 {
                     if (client.Role is null)
                     {
-                        if (msg.Type != PipeTypes.Hello || msg.Role is not ("tray" or "native")) return;
-                        if (client.ExpectedRole != "*" && client.ExpectedRole != msg.Role) return;
+                        if (!HelloAccepted(msg, client.ExpectedRole, clientPid))
+                        {
+                            _log.LogWarning("Rejected pipe client: bad hello (role {Role}, pid {Pid}, pipe pid {ClientPid})",
+                                msg.Role, msg.Pid, clientPid);
+                            return;
+                        }
                         client.Role = msg.Role;
                         _clients[client] = 0;
                         await channel.WriteAsync(_runtime.StatusMessage(), ct);
@@ -141,20 +152,34 @@ public sealed class TrayHub : BackgroundService
         }
     }
 
+    /// <summary>
+    /// The first message must be a hello for the role the caller's exe may have, sent by the process that is really
+    /// on the other end of the pipe (a process that inherited or was handed the pipe handle has another pid).
+    /// </summary>
+    internal static bool HelloAccepted(PipeMessage msg, string expectedRole, uint clientPid) =>
+        msg.Type == PipeTypes.Hello
+        && msg.Role is ("tray" or "native")
+        && (expectedRole == "*" || expectedRole == msg.Role)
+        && clientPid != 0 && msg.Pid is { } pid && pid > 0 && (uint)pid == clientPid;
+
     private async Task HandleAsync(Client client, PipeMessage msg, CancellationToken ct)
     {
         switch (msg.Type)
         {
             case PipeTypes.Events when msg.Events is { Count: > 0 }:
-                if (!_runtime.Tracking) return;
+                // Not "drop the batch unless tracking now": the last span of a working period arrives just after it.
+                _window.Observe(_runtime.Tracking, DateTimeOffset.UtcNow);
+                var cutoff = _window.Cutoff ?? DateTimeOffset.MaxValue;
                 var source = client.Role == "native" ? "web" : "app";
-                var events = msg.Events.Where(e => e is not null && e.Source == source && e.EndedAt > e.StartedAt)
+                var events = msg.Events.Where(e => e is not null && e.Source == source && e.EndedAt > e.StartedAt && e.StartedAt < cutoff)
                     .Take(5000)
+                    // A batch sent again (no ack yet) once: its times below may come out different this time.
+                    .Where(e => _sent.FirstTime(source, e.StartedAt, e.EndedAt, e.AppName, e.Domain))
                     .Select(e => new ActivityEvent
                     {
                         Source = source,
                         StartedAt = _runtime.ToServerTime(e.StartedAt),
-                        EndedAt = _runtime.ToServerTime(e.EndedAt),
+                        EndedAt = _runtime.ToServerTime(e.EndedAt < cutoff ? e.EndedAt : cutoff),
                         AppName = Cap(e.AppName, 500),
                         WindowTitle = Cap(e.WindowTitle, 2000),
                         Domain = Cap(e.Domain, 500),

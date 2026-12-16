@@ -19,6 +19,10 @@ from app.models import Device, Employee, Screenshot
 from app.services.attendance import working_intervals
 
 THUMB_WIDTH = 320
+# A few KB of compressed data can declare a picture that takes gigabytes to decode: refused from the header, before
+# load(). 50 M pixels is well above 8K (33 M); Pillow refuses past this as well (DecompressionBombError at 2x).
+MAX_PIXELS = 50_000_000
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
 class ScreenshotRejected(Exception):
@@ -32,6 +36,8 @@ def _process_and_write(data: bytes, max_width: int, quality: int, root: Path, fu
     """Validate, downscale, encode full image + thumbnail, encrypt and write both. Returns the full image size."""
     try:
         img = Image.open(io.BytesIO(data))
+        if img.width * img.height > MAX_PIXELS:
+            raise ScreenshotRejected("image too large")
         img.load()
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
         raise ScreenshotRejected("not a valid image") from e

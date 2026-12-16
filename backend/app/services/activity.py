@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import utcnow
 from app.core.runtime_config import MonitoringConfig, get_runtime_config
+from app.core.text import db_text
 from app.models import ActivityEvent, Device, Employee
 from app.services.attendance import working_intervals
 
@@ -50,7 +51,9 @@ def clean_link(url: str | None) -> str | None:
 
 
 # A page that has no title (yet) shows its address as title.
-_ADDRESS = re.compile(r"(?<![\w.-])((?:https?://)?(?:localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8})(?::\d{1,5})?(?:/[^\s?#]*)?)[?#]\S+")
+_ADDRESS = re.compile(
+    r"(?<![\w.-])((?:https?://)?(?:localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8})(?::\d{1,5})?(?:/[^\s?#]*)?)[?#]\S+"
+)
 
 
 def clean_title(title: str | None, limit: int) -> str | None:
@@ -95,7 +98,11 @@ async def ingest_events(db: AsyncSession, device: Device, events: list[IncomingE
     start = min(e.started_at for e in valid)
     end = max(e.ended_at for e in valid)
     intervals = await working_intervals(db, emp, start, end)
-    # Retried uploads (timeout after the server committed) must not double-count: skip spans already stored.
+    # Retried uploads (timeout after the server committed; the browser extension sends a batch again until it is
+    # acked) must not double-count: skip spans already stored. The same span is (device, source, start, end, app,
+    # site). Locked first (as screenshots and purge_outside_working do), so two copies of one batch arriving
+    # together come one after the other and the second sees what the first stored.
+    await db.execute(select(Device.id).where(Device.id == device.id).with_for_update(key_share=True))
     rows = await db.execute(
         select(
             ActivityEvent.source, ActivityEvent.started_at, ActivityEvent.ended_at, ActivityEvent.app_name, ActivityEvent.domain
@@ -104,14 +111,15 @@ async def ingest_events(db: AsyncSession, device: Device, events: list[IncomingE
     seen = {tuple(r) for r in rows}
     stored = 0
     for e in valid:
-        category = None if e.is_idle else categorize(cfg, emp.department, e.source, e.app_name, e.domain)
-        url = clean_link(e.url) if e.source == "web" and cfg.tracking.record_links else None
+        # What the database can hold (no NUL: Postgres refuses it, no half emoji), before anything else looks at it.
+        app_name, domain = db_text(e.app_name, 200), db_text((e.domain or "").lower(), 255)
+        title = db_text(e.window_title, 4000)
+        category = None if e.is_idle else categorize(cfg, emp.department, e.source, app_name, domain)
+        url = clean_link(db_text(e.url, 4000)) if e.source == "web" and cfg.tracking.record_links else None
         for iv in intervals:
             s, t = max(e.started_at, iv.start), min(e.ended_at, iv.end)
             if t <= s:
                 continue
-            app_name = (e.app_name or None) and e.app_name[:200]
-            domain = (e.domain or None) and e.domain.lower()[:255]
             key = (e.source, s, t, app_name, domain)
             if key in seen:
                 continue
@@ -123,7 +131,7 @@ async def ingest_events(db: AsyncSession, device: Device, events: list[IncomingE
                     ended_at=t,
                     source=e.source,
                     app_name=app_name,
-                    window_title=clean_title(e.window_title, 500),
+                    window_title=clean_title(title, 500),
                     domain=domain,
                     url=url,
                     is_idle=e.is_idle,

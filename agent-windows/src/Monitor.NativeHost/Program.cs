@@ -10,9 +10,12 @@ namespace Monitor.NativeHost;
 
 /// <summary>
 /// Chrome/Edge native-messaging host (started by the browser for the monitoring extension).
-/// Extension -> host: {"type":"events","events":[{"domain","title","url"?,"started_at","ended_at"}]}
+/// Extension -> host: {"type":"events","id":"..."?,"events":[{"domain","title","url"?,"started_at","ended_at"}]}
+///   (at most 200 events / 512 KB per message)
 /// Extension -> host: {"type":"open","items":[{"item","app","domain","title","url"?,"sound_sec","started_at","ended_at"}]}
-/// Host -> extension: {"type":"status","tracking":bool,"connected":bool,"links":bool,"open":bool,"open_sec":number}
+/// Host -> extension: {"type":"status","tracking":bool,"connected":bool,"links":bool,"open":bool,"open_sec":number,"idle_sec":number}
+/// Host -> extension: {"type":"ack","id":"..."} once the events batch with that id was handed to the service. No ack
+///   when it could not be (the extension sends it again); never one for a batch without an id (older extensions).
 /// Web activity is forwarded to the service over the local pipe; the browser never sees server credentials.
 /// </summary>
 internal static class Program
@@ -31,6 +34,7 @@ internal static class Program
     private sealed class ExtensionMessage
     {
         public string Type { get; set; } = "";
+        public string? Id { get; set; }
         public List<WebEvent>? Events { get; set; }
         public List<OpenTab>? Items { get; set; }
     }
@@ -55,6 +59,15 @@ internal static class Program
         [JsonPropertyName("links")] public bool Links { get; set; }
         [JsonPropertyName("open")] public bool Open { get; set; }
         [JsonPropertyName("open_sec")] public int OpenSec { get; set; }
+        [JsonPropertyName("idle_sec")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? IdleSec { get; set; }
+    }
+
+    private sealed class AckOut
+    {
+        [JsonPropertyName("type")] public string Type { get; set; } = "ack";
+        [JsonPropertyName("id")] public string Id { get; set; } = "";
     }
 
     private static readonly Lock StdoutGate = new();
@@ -65,6 +78,7 @@ internal static class Program
         using var stdout = Console.OpenStandardOutput();
         using var pipe = new PipeClient("native");
         var tracking = false;
+        int? idleSec = null; // last known, also sent while the service is away
         List<OpenItemDto> unsent = []; // the service was restarting
 
         pipe.MessageReceived += m =>
@@ -72,23 +86,22 @@ internal static class Program
             if (m.Type != PipeTypes.Status) return;
             tracking = m.Tracking == true;
             var t = m.Config?.Tracking;
+            if (t is not null) idleSec = Math.Max(1, t.IdleThresholdMin) * 60;
             Write(stdout, new StatusOut
             {
                 Tracking = tracking, Connected = true, Links = t?.RecordLinks == true,
-                Open = tracking && t?.OpenItemsEnabled == true, OpenSec = t?.OpenItemsSec ?? 60,
+                Open = tracking && t?.OpenItemsEnabled == true, OpenSec = t?.OpenItemsSec ?? 60, IdleSec = idleSec,
             });
         };
-        pipe.ConnectionChanged += c => { if (!c) Write(stdout, new StatusOut { Tracking = false, Connected = false }); };
+        pipe.ConnectionChanged += c => { if (!c) Write(stdout, new StatusOut { Tracking = false, Connected = false, IdleSec = idleSec }); };
         pipe.Start();
 
-        var header = new byte[4];
         while (true)
         {
-            if (!await ReadExactly(stdin, header)) return 0; // browser closed the port
-            var len = BinaryPrimitives.ReadInt32LittleEndian(header);
-            if (len <= 0 || len > MaxMessageBytes) return 1;
-            var body = new byte[len];
-            if (!await ReadExactly(stdin, body)) return 0;
+            var (result, body) = await NativeMessaging.ReadAsync(stdin, MaxMessageBytes);
+            if (result == NativeMessaging.ReadResult.Closed) return 0; // browser closed the port
+            if (result == NativeMessaging.ReadResult.Broken) return 1;
+            if (result == NativeMessaging.ReadResult.Skipped) continue; // too large: dropped, never acked
 
             ExtensionMessage? msg;
             try { msg = JsonSerializer.Deserialize<ExtensionMessage>(body, Json.Options); }
@@ -108,11 +121,13 @@ internal static class Program
                     ? [] : items;
                 continue;
             }
-            if (msg?.Type != "events" || msg.Events is not { Count: > 0 } || !tracking) continue;
+            if (msg?.Type != "events") continue;
 
-            var events = msg.Events
+            // Forwarded whatever the tracking flag here says: this flag lags behind, and the last span of a working
+            // period arrives just after it ended. The service keeps only what began before tracking was switched off
+            // and the server keeps only what falls inside working time.
+            var events = (msg.Events ?? [])
                 .Where(e => e is not null && !string.IsNullOrWhiteSpace(e.Domain) && e.EndedAt > e.StartedAt)
-                .Take(1000)
                 .Select(e => new ActivityEvent
                 {
                     Source = "web",
@@ -123,23 +138,14 @@ internal static class Program
                     Url = e.Url,
                 })
                 .ToList();
-            if (events.Count > 0) await pipe.TrySendAsync(new PipeMessage { Type = PipeTypes.Events, Events = events });
+            var sent = await NativeMessaging.ForwardAsync(events,
+                chunk => pipe.TrySendAsync(new PipeMessage { Type = PipeTypes.Events, Events = chunk }));
+            // Nothing valid in it counts as handed over, or the extension would send it again for ever.
+            if (sent && !string.IsNullOrEmpty(msg.Id)) Write(stdout, new AckOut { Id = msg.Id });
         }
     }
 
-    private static async Task<bool> ReadExactly(Stream s, byte[] buffer)
-    {
-        var read = 0;
-        while (read < buffer.Length)
-        {
-            var n = await s.ReadAsync(buffer.AsMemory(read));
-            if (n == 0) return false;
-            read += n;
-        }
-        return true;
-    }
-
-    private static void Write(Stream stdout, StatusOut msg)
+    private static void Write<T>(Stream stdout, T msg)
     {
         var json = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(msg));
         var header = new byte[4];

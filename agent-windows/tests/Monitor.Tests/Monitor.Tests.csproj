@@ -14,5 +14,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Monitor.Core\Monitor.Core.csproj" />
     <ProjectReference Include="..\..\src\Monitor.Service\Monitor.Service.csproj" />
+    <ProjectReference Include="..\..\src\Monitor.NativeHost\Monitor.NativeHost.csproj" />
   </ItemGroup>
 </Project>

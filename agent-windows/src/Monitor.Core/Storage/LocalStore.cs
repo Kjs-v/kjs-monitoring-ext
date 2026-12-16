@@ -2,13 +2,15 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
 using Monitor.Core.Api;
 
 namespace Monitor.Core.Storage;
 
 public sealed record QueuedShot(long Id, DateTimeOffset TakenAt, int MonitorCount, string Path, int? Monitor);
 
-public sealed record QueuedLockReport(long Id, DateTimeOffset ClosedAt, DateTimeOffset ReopenedAt, string Kind);
+/// <param name="Attempts">How often the server already answered this report with an error (5xx / 429).</param>
+public sealed record QueuedLockReport(long Id, DateTimeOffset ClosedAt, DateTimeOffset ReopenedAt, string Kind, int Attempts = 0);
 
 /// <summary>
 /// Local SQLite store: the offline upload queue (activity, screenshots, lock reports) and small key/value state
@@ -23,9 +25,11 @@ public sealed class LocalStore : IDisposable
     private readonly SqliteConnection _db;
     private readonly Lock _gate = new();
     private readonly string _shotsDir;
+    private readonly ILogger? _log;
 
-    public LocalStore(string databaseFile, string shotsDir)
+    public LocalStore(string databaseFile, string shotsDir, ILogger? log = null)
     {
+        _log = log;
         _shotsDir = Directory.CreateDirectory(shotsDir).FullName;
         _db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databaseFile, Pooling = false }.ToString());
         _db.Open();
@@ -47,6 +51,9 @@ public sealed class LocalStore : IDisposable
         // Before 0.2.0: all monitors in one picture.
         using (var has = Cmd("SELECT COUNT(*) FROM pragma_table_info('shots') WHERE name='monitor'"))
             if (Convert.ToInt64(has.ExecuteScalar()) == 0) Exec("ALTER TABLE shots ADD COLUMN monitor INTEGER");
+        // Before 0.2.1: no retry count.
+        using (var has = Cmd("SELECT COUNT(*) FROM pragma_table_info('lock_reports') WHERE name='attempts'"))
+            if (Convert.ToInt64(has.ExecuteScalar()) == 0) Exec("ALTER TABLE lock_reports ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
     }
 
     // ---- key / value ------------------------------------------------------------------------------------------
@@ -108,19 +115,27 @@ public sealed class LocalStore : IDisposable
         }
     }
 
+    /// <summary>The oldest; a row that can't be read is dropped, or it would block the queue for ever.</summary>
     public (long MaxId, List<ActivityEvent> Events) PeekEvents(int max)
     {
         lock (_gate)
         {
             var list = new List<ActivityEvent>();
+            var bad = new List<long>();
             long maxId = 0;
-            using var cmd = Cmd("SELECT id, json FROM events ORDER BY id LIMIT $n", ("$n", max));
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
-            {
-                maxId = r.GetInt64(0);
-                if (Json.Deserialize<ActivityEvent>(r.GetString(1)) is { } e) list.Add(e);
-            }
+            using (var cmd = Cmd("SELECT id, json FROM events ORDER BY id LIMIT $n", ("$n", max)))
+            using (var r = cmd.ExecuteReader())
+                while (r.Read())
+                {
+                    maxId = r.GetInt64(0);
+                    try
+                    {
+                        if (Json.Deserialize<ActivityEvent>(r.GetString(1)) is { } e) list.Add(e);
+                        else bad.Add(maxId);
+                    }
+                    catch (Exception ex) when (IsBadRow(ex)) { bad.Add(maxId); }
+                }
+            DropBadRows("events", bad);
             return (maxId, list);
         }
     }
@@ -173,10 +188,11 @@ public sealed class LocalStore : IDisposable
                 {
                     OpenItemDto? item = null;
                     try { item = Json.Deserialize<OpenItemDto>(r.GetString(1)); }
-                    catch (System.Text.Json.JsonException) { }
+                    catch (Exception ex) when (IsBadRow(ex)) { }
                     if (item is not null) list.Add((r.GetInt64(0), item));
                     else bad.Add(r.GetInt64(0));
                 }
+            if (bad.Count > 0) _log?.LogWarning("Dropped {Count} unreadable open item rows", bad.Count);
             DeleteOpenItems(bad);
             return list;
         }
@@ -220,15 +236,35 @@ public sealed class LocalStore : IDisposable
         foreach (var p in dropped) TryDelete(p);
     }
 
+    /// <summary>The oldest; a row that can't be read is dropped (with its file), or it would block the queue for ever.</summary>
     public QueuedShot? PeekShot()
     {
-        lock (_gate)
+        while (true)
         {
-            using var cmd = Cmd("SELECT id, taken_at, monitor_count, path, monitor FROM shots ORDER BY id LIMIT 1");
-            using var r = cmd.ExecuteReader();
-            if (!r.Read()) return null;
-            return new QueuedShot(r.GetInt64(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture),
-                                  r.GetInt32(2), r.GetString(3), r.IsDBNull(4) ? null : r.GetInt32(4));
+            string? badPath = null;
+            lock (_gate)
+            {
+                long id;
+                using (var cmd = Cmd("SELECT id, taken_at, monitor_count, path, monitor FROM shots ORDER BY id LIMIT 1"))
+                using (var r = cmd.ExecuteReader())
+                {
+                    if (!r.Read()) return null;
+                    id = r.GetInt64(0);
+                    try
+                    {
+                        return new QueuedShot(id, DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture),
+                                              r.GetInt32(2), r.GetString(3), r.IsDBNull(4) ? null : r.GetInt32(4));
+                    }
+                    catch (Exception ex) when (IsBadRow(ex))
+                    {
+                        badPath = r.IsDBNull(3) ? null : r.GetValue(3) as string;
+                    }
+                }
+                DropBadRows("shots", [id]);
+            }
+            if (badPath is not null && Path.GetDirectoryName(Path.GetFullPath(badPath)) is { } dir
+                && string.Equals(dir.TrimEnd('\\'), _shotsDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                TryDelete(badPath);
         }
     }
 
@@ -253,15 +289,39 @@ public sealed class LocalStore : IDisposable
         }
     }
 
+    /// <summary>The oldest; a row that can't be read is dropped, or it would block the queue for ever.</summary>
     public QueuedLockReport? PeekLockReport()
     {
         lock (_gate)
         {
-            using var cmd = Cmd("SELECT id, closed_at, reopened_at, kind FROM lock_reports ORDER BY id LIMIT 1");
-            using var r = cmd.ExecuteReader();
-            if (!r.Read()) return null;
-            return new QueuedLockReport(r.GetInt64(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture),
-                                        DateTimeOffset.Parse(r.GetString(2), CultureInfo.InvariantCulture), r.GetString(3));
+            while (true)
+            {
+                long id;
+                using (var cmd = Cmd("SELECT id, closed_at, reopened_at, kind, attempts FROM lock_reports ORDER BY id LIMIT 1"))
+                using (var r = cmd.ExecuteReader())
+                {
+                    if (!r.Read()) return null;
+                    id = r.GetInt64(0);
+                    try
+                    {
+                        return new QueuedLockReport(id, DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture),
+                                                    DateTimeOffset.Parse(r.GetString(2), CultureInfo.InvariantCulture), r.GetString(3),
+                                                    r.GetInt32(4));
+                    }
+                    catch (Exception ex) when (IsBadRow(ex)) { }
+                }
+                DropBadRows("lock_reports", [id]);
+            }
+        }
+    }
+
+    /// <summary>The server answered this report with an error; returns the new count.</summary>
+    public int AddLockReportAttempt(long id)
+    {
+        lock (_gate)
+        {
+            using var cmd = Cmd("UPDATE lock_reports SET attempts = attempts + 1 WHERE id=$id RETURNING attempts", ("$id", id));
+            return Convert.ToInt32(cmd.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture);
         }
     }
 
@@ -302,6 +362,21 @@ public sealed class LocalStore : IDisposable
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------------
+    private static bool IsBadRow(Exception e) =>
+        e is System.Text.Json.JsonException or FormatException or InvalidCastException or OverflowException or ArgumentException;
+
+    /// <summary>Caller holds <see cref="_gate"/>.</summary>
+    private void DropBadRows(string table, List<long> ids)
+    {
+        if (ids.Count == 0) return;
+        _log?.LogWarning("Dropped {Count} unreadable rows from the {Table} queue", ids.Count, table);
+        foreach (var id in ids)
+        {
+            using var cmd = Cmd($"DELETE FROM {table} WHERE id=$id", ("$id", id));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     private void Exec(string sql)
     {
         using var cmd = Cmd(sql);

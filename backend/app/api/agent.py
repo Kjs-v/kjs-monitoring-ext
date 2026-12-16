@@ -28,7 +28,14 @@ from app.models import Device, DeviceState, Employee, EnrollToken, LockEvent, Lo
 from app.services.activity import IncomingEvent, ingest_events
 from app.services.attendance import attendance_state
 from app.services.crm_client import get_crm_client
-from app.services.lock_engine import OPEN_STATUSES, LockError, evaluate_gap, request_unlock
+from app.services.lock_engine import (
+    OPEN_STATUSES,
+    LockError,
+    check_daily_idle,
+    daily_idle_message,
+    evaluate_gap,
+    request_unlock,
+)
 from app.services.open_items import IncomingItem, ingest_open_items
 from app.services.screenshots import ScreenshotRejected, store_screenshot
 
@@ -53,6 +60,8 @@ async def agent_state(db: AsyncSession, device: Device) -> dict:
         "state": device.state,
         "lock_event_id": lock.id if lock else None,
         "lock_status": lock.status if lock else None,
+        # The lock screen's text when the server (not this laptop) started the lock; None = the laptop's own text.
+        "lock_message": daily_idle_message(cfg) if lock is not None and lock.kind == "idle_daily" else None,
         "config": cfg.agent_payload(),
         "config_version": rc.version,
         "server_time": utcnow(),
@@ -63,7 +72,7 @@ async def agent_state(db: AsyncSession, device: Device) -> dict:
 async def register(body: RegisterIn, db: AsyncSession = DB):
     et = await db.scalar(select(EnrollToken).where(EnrollToken.token_hash == hash_token(body.enroll_token)))
     now = utcnow()
-    if et is None or et.used_at is not None or et.expires_at < now:
+    if et is None or et.used_at is not None or (et.expires_at is not None and et.expires_at < now):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid, used or expired enrollment token")
     emp = await db.get(Employee, et.employee_id)
     if emp is None or emp.status != "active":
@@ -109,6 +118,8 @@ async def heartbeat(body: HeartbeatIn, device: Device = Depends(get_device), db:
 @router.post("/events")
 async def post_events(body: EventsIn, device: Device = Depends(get_device), db: AsyncSession = DB):
     stored = await ingest_events(db, device, [IncomingEvent(**e.model_dump()) for e in body.events])
+    if stored and any(e.is_idle for e in body.events):
+        await check_daily_idle(db, device)  # idle added up over the day; locks through the WebSocket and /state
     return {"received": len(body.events), "stored": stored}
 
 

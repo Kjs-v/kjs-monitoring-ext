@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import upsert_insert, utcnow
 from app.core.runtime_config import get_runtime_config
-from app.models import ActivityEvent, DailySummary, Device, Employee, LockEvent, LockStatus, Screenshot
-from app.services.attendance import minutes_in, working_intervals
+from app.models import ActivityEvent, DailySummary, Device, Employee, LockEvent, LockStatus, Screenshot, UnlockRequest
+from app.services.attendance import meeting_intervals, minutes_in, working_intervals
 
 
 def day_bounds(day: date, tz) -> tuple[datetime, datetime]:
@@ -29,6 +29,8 @@ async def build_daily_summary(db: AsyncSession, employee: Employee, day: date) -
     start, end = day_bounds(day, cfg.tz)
     upto = min(end, utcnow())
     worked = minutes_in(await working_intervals(db, employee, start, upto)) if upto > start else 0.0
+    # Meetings are paused (nothing tracked) but are work: productive, and part of the worked time.
+    meeting = minutes_in(await meeting_intervals(db, employee, start, upto)) if upto > start else 0.0
 
     device_ids = [d for d in (await db.scalars(select(Device.id).where(Device.employee_id == employee.id))).all()]
     events = []
@@ -66,8 +68,8 @@ async def build_daily_summary(db: AsyncSession, employee: Employee, day: date) -
                 sites[e.domain] += secs
             by_cat[e.category or cfg.categories.default] += secs
 
-    categorised = sum(by_cat.values())
     locks = []
+    as_meeting: set[int] = set()
     shots = 0
     if device_ids:
         locks = (
@@ -77,6 +79,15 @@ async def build_daily_summary(db: AsyncSession, employee: Employee, day: date) -
                 )
             )
         ).all()
+        # A lock approved as a meeting or client visit: that time was a meeting, not unaccounted.
+        approved_ids = [le.id for le in locks if le.status == LockStatus.APPROVED]
+        if approved_ids and cfg.attendance.meeting_unlock_reasons:
+            q = select(UnlockRequest.lock_event_id).where(
+                UnlockRequest.lock_event_id.in_(approved_ids),
+                UnlockRequest.decision == "approved",
+                UnlockRequest.reason_code.in_(cfg.attendance.meeting_unlock_reasons),
+            )
+            as_meeting = set((await db.scalars(q)).all())
         shots = (
             await db.scalar(
                 select(func.count(Screenshot.taken_at.distinct()))
@@ -85,6 +96,9 @@ async def build_daily_summary(db: AsyncSession, employee: Employee, day: date) -
             )
             or 0
         )
+    lock_meeting = sum(float(le.working_gap_min) for le in locks if le.id in as_meeting)
+    by_cat["productive"] += (meeting + lock_meeting) * 60
+    categorised = sum(by_cat.values())
 
     # Pictures of an earlier day may be deleted already (by the retention of that time, not today's): the number stays.
     if end < utcnow() - timedelta(days=1):
@@ -95,14 +109,15 @@ async def build_daily_summary(db: AsyncSession, employee: Employee, day: date) -
         return [{"name": k, "minutes": _mins(v)} for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:5]]
 
     values = {
-        "worked_min": int(round(worked)),
+        "worked_min": int(round(worked + meeting)),
         "active_min": _mins(active),
         "idle_min": _mins(idle),
         "productive_min": _mins(by_cat["productive"]),
         "unproductive_min": _mins(by_cat["unproductive"]),
         "neutral_min": _mins(by_cat["neutral"]),
         "productive_pct": round(by_cat["productive"] / categorised * 100, 2) if categorised else None,
-        "unaccounted_min": int(round(sum(float(le.working_gap_min) for le in locks))),
+        "unaccounted_min": int(round(sum(float(le.working_gap_min) for le in locks if le.id not in as_meeting))),
+        "meeting_min": int(round(meeting + lock_meeting)),
         "lock_count": sum(1 for le in locks if le.status != LockStatus.RECORDED),
         "screenshot_count": int(shots),
         "top_apps": top(apps),
@@ -133,6 +148,7 @@ def summary_dict(row: DailySummary, employee: Employee) -> dict[str, Any]:
         "productive_pct": float(row.productive_pct) if row.productive_pct is not None else None,
         "unaccounted_min": row.unaccounted_min,
         "lock_count": row.lock_count,
+        "meeting_min": row.meeting_min or 0,
         "screenshot_count": row.screenshot_count,
         "top_apps": row.top_apps or [],
         "top_sites": row.top_sites or [],

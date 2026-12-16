@@ -157,6 +157,33 @@ async def test_crm_decision_by_manager_only(app_client):
     assert (await _state(app_client, dev))["state"] == "WORKING"
 
 
+async def test_crm_asks_only_for_requests_decided_since(app_client):
+    _, dev, _ = await _setup(app_client)
+    d = await _report_gap(app_client, dev, 30)
+    rid = (
+        await app_client.post(
+            "/api/agent/unlock-requests", headers=dev, json={"lock_event_id": d["lock_event_id"], "reason_code": "meeting"}
+        )
+    ).json()["unlock_request_id"]
+    await app_client.post(
+        f"/api/crm/unlock-requests/{rid}/decision", headers={**CRM_HEADERS, "X-Actor": "MGR-1"}, json={"decision": "approved"}
+    )
+
+    async def ids(**params):
+        r = await app_client.get("/api/crm/unlock-requests", params={"status": "approved", **params}, headers=CRM_HEADERS)
+        assert r.status_code == 200, r.text
+        return [x["id"] for x in r.json()["requests"]]
+
+    at = utcnow()
+    assert await ids() == [rid]  # without since: as before
+    assert await ids(since=(at - timedelta(hours=1)).isoformat()) == [rid]
+    assert await ids(since=(at + timedelta(hours=1)).isoformat()) == []
+    r = await app_client.get(
+        "/api/crm/unlock-requests", params={"status": "approved", "since": "2026-01-01T00:00:00"}, headers=CRM_HEADERS
+    )
+    assert r.status_code == 422  # a time without its zone is refused
+
+
 async def test_manager_admin_cannot_approve_other_team(app_client):
     _, dev, _ = await _setup(app_client)
     other_mgr = await make_admin(app_client, role="manager", email="m3@test.local", crm_employee_id="EMP-3")

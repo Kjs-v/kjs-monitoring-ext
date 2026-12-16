@@ -5,13 +5,16 @@ namespace Monitor.Service.Workers;
 
 /// <summary>
 /// Sends the offline queue: lock reports first (they decide the lock screen), then screenshots, then activity
-/// batches every tracking.activity_batch_sec. Stops at the first network error and retries later; data stays queued.
+/// batches every tracking.activity_batch_sec. A server error in one queue does not hold up the others; a network
+/// error (no answer at all) stops the round and it is retried later. Data stays queued.
 /// </summary>
 public sealed class UploadWorker(
     AgentRuntime runtime, LocalStore store, Signals signals, ILogger<UploadWorker> log) : BackgroundService
 {
     private const int EventsPerBatch = 1000;
     private const int OpenItemsPerBatch = 500; // at 2000 characters a title this stays below the server's 6 MB
+    /// <summary>Lock reports are never dropped (that would skip the lock), but one the server keeps failing is logged.</summary>
+    internal const int LockReportWarnAttempts = 20;
     private DateTime _lastEvents = DateTime.MinValue;
     private DateTime _lastOpenItems = DateTime.MinValue;
 
@@ -23,34 +26,40 @@ public sealed class UploadWorker(
             try { await signals.Upload.WaitAsync(wait, ct); }
             catch (OperationCanceledException) { return; }
             if (!runtime.Enrolled || runtime.Revoked) continue;
-            try
+            wait = TimeSpan.FromSeconds(10);
+            foreach (var (name, send) in new (string, Func<CancellationToken, Task>)[]
+                     {
+                         ("lock reports", SendLockReportsAsync), ("screenshots", SendShotsAsync),
+                         ("activity", SendEventsAsync), ("open items", SendOpenItemsAsync),
+                     })
             {
-                await SendLockReportsAsync(ct);
-                await SendShotsAsync(ct);
-                await SendEventsAsync(ct);
-                await SendOpenItemsAsync(ct);
-                wait = TimeSpan.FromSeconds(10);
-            }
-            catch (ApiException e) when (e.IsRetryable)
-            {
-                log.LogDebug("Upload paused: {Message}", e.Message);
+                Exception? error = null;
+                try { await send(ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch (Exception e) { error = e; }
+                if (error is null) continue;
+
+                var outcome = Classify(error);
+                if (outcome == QueueOutcome.Revoked) runtime.SetRevoked(true);
+                else if (outcome == QueueOutcome.StopRound) log.LogDebug("Upload paused: {Message}", error.Message);
+                else if (error is ApiException) log.LogInformation("Upload of {Queue} failed, retrying later: {Message}", name, error.Message);
+                else log.LogWarning(error, "Upload error ({Queue})", name);
                 wait = TimeSpan.FromSeconds(30);
-            }
-            catch (ApiException e) when (e.IsUnauthorized)
-            {
-                runtime.SetRevoked(true);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception e)
-            {
-                log.LogWarning(e, "Upload error");
-                wait = TimeSpan.FromSeconds(30);
+                if (outcome != QueueOutcome.NextQueue) break;
             }
         }
     }
+
+    internal enum QueueOutcome { NextQueue, StopRound, Revoked }
+
+    /// <summary>What a failed queue means for the others: only "no answer from the server" or a rejected device
+    /// token stops the round. A server error (5xx, 429) or a local error belongs to that queue alone.</summary>
+    internal static QueueOutcome Classify(Exception e) => e switch
+    {
+        ApiException { IsUnauthorized: true } => QueueOutcome.Revoked,
+        ApiException { Status: null } => QueueOutcome.StopRound,
+        _ => QueueOutcome.NextQueue,
+    };
 
     private async Task SendLockReportsAsync(CancellationToken ct)
     {
@@ -67,6 +76,15 @@ public sealed class UploadWorker(
                 log.LogWarning("Lock report {Closed:o}..{Reopened:o} rejected: {Message}", r.ClosedAt, r.ReopenedAt, e.Message);
                 store.DeleteLockReport(r.Id);
                 if (store.LockReportCount() == 0) runtime.CancelLocalCheck();
+            }
+            catch (ApiException e) when (e.Status is not null && e.IsRetryable)
+            {
+                // Kept and sent again next round, however often it fails: dropping it would skip the lock.
+                var attempts = store.AddLockReportAttempt(r.Id);
+                if (attempts % LockReportWarnAttempts == 0)
+                    log.LogWarning("Lock report {Closed:o}..{Reopened:o} failed {Attempts} times, still retrying: {Message}",
+                        r.ClosedAt, r.ReopenedAt, attempts, e.Message);
+                throw;
             }
         }
     }

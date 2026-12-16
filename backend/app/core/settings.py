@@ -17,7 +17,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    env: Literal["dev", "staging", "prod", "test"] = "dev"
+    # prod unless told otherwise: a server started without ENV must refuse the dev secrets (backend/.env sets dev)
+    env: Literal["dev", "staging", "prod", "test"] = "prod"
     public_url: str = "http://localhost:8000"
 
     database_url: str = f"sqlite+aiosqlite:///{(BACKEND_DIR / 'dev.db').as_posix()}"

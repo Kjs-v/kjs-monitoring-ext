@@ -28,6 +28,40 @@ services:
       interval: 5s
       retries: 20
 
+  # Nightly pg_dump (custom format) into /data/backups; the last 14 are kept. Copy them off the server: README.md.
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGDATABASE: monitoring
+      PGUSER: monitoring
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      KEEP: "14"
+      AT_UTC: "21"   # 21:00 UTC = 02:30 IST
+    volumes:
+      - /data/backups:/backups
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        umask 077
+        while true; do
+          now=$$(date -u +%s)
+          next=$$(( now / 86400 * 86400 + AT_UTC * 3600 ))
+          [ "$$next" -le "$$now" ] && next=$$(( next + 86400 ))
+          sleep $$(( next - now ))
+          f=/backups/monitoring-$$(date -u +%Y%m%d-%H%M%S).dump
+          if pg_dump -Fc -f "$$f.part" && mv "$$f.part" "$$f"; then
+            echo "backup: wrote $$f ($$(du -h "$$f" | cut -f1))"
+            ls -1t /backups/monitoring-*.dump | tail -n +$$(( KEEP + 1 )) | xargs -r rm -f
+          else
+            rm -f "$$f.part"
+            echo "backup: pg_dump FAILED" >&2
+          fi
+        done
+    depends_on:
+      postgres: { condition: service_healthy }
+
   redis:
     image: redis:7-alpine
     restart: unless-stopped
@@ -38,6 +72,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      ENV: ${ENV:-prod}   # never dev here: prod (and staging) refuse to start with the development secrets
       DATABASE_URL: postgresql+asyncpg://monitoring:${POSTGRES_PASSWORD}@postgres:5432/monitoring
       REDIS_URL: redis://redis:6379/0
       CONFIG_PATH: /app/config/monitoring.yaml
@@ -59,6 +94,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      ENV: ${ENV:-prod}
       DATABASE_URL: postgresql+asyncpg://monitoring:${POSTGRES_PASSWORD}@postgres:5432/monitoring
       REDIS_URL: redis://redis:6379/0
       CONFIG_PATH: /app/config/monitoring.yaml

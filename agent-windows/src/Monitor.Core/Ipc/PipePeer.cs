@@ -74,6 +74,10 @@ public static class PipePeer
     public static string? ServerImagePath(NamedPipeClientStream pipe) =>
         GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out var pid) ? ImagePath(pid) : null;
 
+    /// <summary>Process id of the client on the other end (0 if unknown).</summary>
+    public static uint ClientProcessId(NamedPipeServerStream pipe) =>
+        GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out var pid) ? pid : 0;
+
     public static string? ClientImagePath(NamedPipeServerStream pipe) =>
         GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out var pid) ? ImagePath(pid) : null;
 

@@ -10,12 +10,13 @@ from sqlalchemy.orm import selectinload
 
 from app.core.db import utcnow
 from app.core.runtime_config import get_runtime_config
+from app.core.text import has_bad_chars
 from app.models import ActivityEvent, Alert, DailySummary, Device, DeviceState, Employee, LockEvent, UnlockRequest
 from app.services.reports import build_daily_summary, summary_dict
 
 
 async def employee_by_crm_id(db: AsyncSession, crm_id: str) -> Employee:
-    if "\x00" in crm_id:  # Postgres has no NUL in text: asking it would be a 500. The id isn't repeated back.
+    if has_bad_chars(crm_id):  # a NUL or half an emoji: asking Postgres would be a 500. The id isn't repeated back.
         raise HTTPException(404, "employee not found")
     emp = await db.scalar(select(Employee).where(Employee.crm_employee_id == crm_id))
     if emp is None:
@@ -159,9 +160,15 @@ async def alerts_since(db: AsyncSession, since: datetime | None, employee_ids: s
 
 
 async def unlock_requests(
-    db: AsyncSession, status: str, employee_ids: set[int] | None, approver_id: int | None = None
+    db: AsyncSession,
+    status: str,
+    employee_ids: set[int] | None,
+    approver_id: int | None = None,
+    decided_since: datetime | None = None,
 ) -> list[dict]:
     q = select(UnlockRequest).order_by(UnlockRequest.requested_at.desc()).limit(500)
+    if decided_since is not None:
+        q = q.where(UnlockRequest.decided_at >= decided_since)
     if employee_ids is not None:
         q = (
             q.join(LockEvent, LockEvent.id == UnlockRequest.lock_event_id)
@@ -233,6 +240,7 @@ async def range_report(db: AsyncSession, emp: Employee, start: date, end: date) 
         "unaccounted_min",
         "lock_count",
         "screenshot_count",
+        "meeting_min",
     )
     totals = {k: sum(x[k] for x in days) for k in keys}
     cat = totals["productive_min"] + totals["neutral_min"] + totals["unproductive_min"]
