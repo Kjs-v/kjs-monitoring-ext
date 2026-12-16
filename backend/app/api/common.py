@@ -160,9 +160,15 @@ async def alerts_since(db: AsyncSession, since: datetime | None, employee_ids: s
 
 
 async def unlock_requests(
-    db: AsyncSession, status: str, employee_ids: set[int] | None, approver_id: int | None = None
+    db: AsyncSession,
+    status: str,
+    employee_ids: set[int] | None,
+    approver_id: int | None = None,
+    decided_since: datetime | None = None,
 ) -> list[dict]:
     q = select(UnlockRequest).order_by(UnlockRequest.requested_at.desc()).limit(500)
+    if decided_since is not None:
+        q = q.where(UnlockRequest.decided_at >= decided_since)
     if employee_ids is not None:
         q = (
             q.join(LockEvent, LockEvent.id == UnlockRequest.lock_event_id)

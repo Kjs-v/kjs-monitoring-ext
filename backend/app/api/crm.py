@@ -50,11 +50,14 @@ async def report_range(employee_id: str, from_: date = Query(alias="from"), to: 
 
 
 @router.get("/unlock-requests")
-async def list_unlock_requests(status: str = "pending", manager_id: str | None = None, db: AsyncSession = DB):
+async def list_unlock_requests(
+    status: str = "pending", manager_id: str | None = None, since: AwareDatetime | None = None, db: AsyncSession = DB
+):
+    """since: only requests decided at or after it (the CRM's meetings job asks for the last week, not all of them)."""
     approver = None
     if manager_id:
         approver = (await common.employee_by_crm_id(db, manager_id)).id
-    return {"requests": await common.unlock_requests(db, status, None, approver)}
+    return {"requests": await common.unlock_requests(db, status, None, approver, since)}
 
 
 @router.post("/unlock-requests/{request_id}/decision")
