@@ -199,6 +199,8 @@ async def unlock_requests(
                 "closed_at": le.closed_at,
                 "reopened_at": le.reopened_at,
                 "working_gap_min": float(le.working_gap_min),
+                "kind": le.kind,
+                "message": le.message,
                 "reason_code": r.reason_code,
                 "reason_text": r.reason_text,
                 "requested_at": r.requested_at,

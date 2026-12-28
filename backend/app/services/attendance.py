@@ -155,6 +155,15 @@ async def release_locks(db: AsyncSession, dev: Device, now: datetime) -> None:
 LOOK_AHEAD = timedelta(seconds=5)
 
 
+async def _locked_by_admin(db: AsyncSession, dev: Device) -> bool:
+    q = select(LockEvent.id).where(
+        LockEvent.device_id == dev.id,
+        LockEvent.kind == "admin",
+        LockEvent.status.in_([LockStatus.LOCKED, LockStatus.PENDING, LockStatus.REJECTED]),
+    )
+    return await db.scalar(q.limit(1)) is not None
+
+
 async def refresh_device_states(db: AsyncSession, employee_ids: Iterable[int]) -> list[Device]:
     """Recompute device state from attendance, apply lock rules, push changes. Commits."""
     ids = set(employee_ids)
@@ -170,6 +179,8 @@ async def refresh_device_states(db: AsyncSession, employee_ids: Iterable[int]) -
             if dev.revoked_at is not None:
                 continue
             if dev.state == DeviceState.LOCKED:
+                if await _locked_by_admin(db, dev):
+                    continue  # only an admin opens it, whatever release_on_punch_out says
                 # with idle_lock_always a laptop also locks off duty: the next refresh must not open it again
                 if desired == DeviceState.OFF_DUTY and cfg.lock.release_on_punch_out and not cfg.lock.idle_lock_always:
                     await release_locks(db, dev, now)

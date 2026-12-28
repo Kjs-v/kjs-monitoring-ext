@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import utcnow
@@ -31,6 +31,7 @@ from app.services.realtime import hub
 log = logging.getLogger(__name__)
 
 OPEN_STATUSES = (LockStatus.LOCKED, LockStatus.PENDING, LockStatus.REJECTED)
+ADMIN_KIND = "admin"  # LockEvent.kind of a lock made by hand (admin_lock.py)
 
 
 async def _hold(db: AsyncSession, lock_event_id: int) -> LockEvent | None:
@@ -70,13 +71,16 @@ async def evaluate_gap(
     # Idempotent: the agent may retry the same report.
     existing = await db.scalar(select(LockEvent).where(LockEvent.device_id == device.id, LockEvent.closed_at == closed_at))
     if existing is None:
-        # A report overlapping a lock that is still open belongs to that lock.
+        # A report overlapping a lock that is still open belongs to that lock. Locked by an admin: every report does
+        # (a second lock beside it would hide the admin's text).
         existing = await db.scalar(
             select(LockEvent).where(
                 LockEvent.device_id == device.id,
                 LockEvent.status.in_(OPEN_STATUSES),
-                LockEvent.closed_at < reopened_at,
-                LockEvent.reopened_at > closed_at,
+                or_(
+                    and_(LockEvent.closed_at < reopened_at, LockEvent.reopened_at > closed_at),
+                    LockEvent.kind == ADMIN_KIND,
+                ),
             )
         )
     if existing is not None:
@@ -213,9 +217,14 @@ async def can_decide(db: AsyncSession, admin: AdminUser | None, crm_actor: Emplo
             return False
         if crm_actor.id in (employee.manager_id, employee.backup_approver_id):
             return True
-        linked = await db.scalar(select(AdminUser).where(AdminUser.employee_id == crm_actor.id, AdminUser.active.is_(True)))
-        return linked is not None and linked.role in (Role.OWNER, Role.HR, Role.IT)
+        return await _full_access(db, None, crm_actor)
     return False
+
+
+async def _full_access(db: AsyncSession, admin: AdminUser | None, crm_actor: Employee | None) -> bool:
+    if admin is None and crm_actor is not None:
+        admin = await db.scalar(select(AdminUser).where(AdminUser.employee_id == crm_actor.id, AdminUser.active.is_(True)))
+    return admin is not None and admin.role in (Role.OWNER, Role.HR, Role.IT)
 
 
 async def decide(
@@ -244,6 +253,8 @@ async def decide(
     assert emp is not None
     if not await can_decide(db, admin, crm_actor, emp):
         raise LockError("not allowed to decide for this employee", 403)
+    if le.kind == ADMIN_KIND and not await _full_access(db, admin, crm_actor):
+        raise LockError("an admin locked this laptop: only an admin can decide", 403)
 
     now = utcnow()
     req.decision = "approved" if approve else "rejected"
@@ -269,7 +280,13 @@ async def decide(
             await hub.send(device.id, {"type": "unlock.approved", "lock_event_id": le.id, "comment": comment})
             await hub.send(
                 device.id,
-                {"type": "state.changed", "state": DeviceState.LOCKED, "lock_event_id": other.id, "at": now.isoformat()},
+                {
+                    "type": "state.changed",
+                    "state": DeviceState.LOCKED,
+                    "lock_event_id": other.id,
+                    "lock_message": lock_text(other, get_runtime_config().effective(emp.department, emp.crm_employee_id)),
+                    "at": now.isoformat(),
+                },
             )
             return req
         device.state = DeviceState.OFF_DUTY  # recomputed just below
@@ -413,6 +430,15 @@ async def check_daily_idle(db: AsyncSession, device: Device) -> LockDecision:
     except Exception:
         log.exception("daily idle lock not pushed to device %s", device.id)
     return LockDecision("lock", le.id, gap, "locked")
+
+
+def lock_text(lock: LockEvent | None, cfg) -> str | None:
+    """The lock screen's text when the server (not the laptop) started the lock. None = the laptop's own text."""
+    if lock is not None and lock.kind == "idle_daily":
+        return daily_idle_message(cfg)
+    if lock is not None and lock.kind == ADMIN_KIND:
+        return lock.message or cfg.lock.admin_message
+    return None
 
 
 def daily_idle_message(cfg) -> str:

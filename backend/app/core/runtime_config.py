@@ -83,6 +83,8 @@ class LockConfig(_Strict):
     message: str = "This laptop was closed for more than {threshold} minutes during working time."
     idle_message: str = "No mouse or keyboard use for {threshold} minutes. Ask your admin to approve the unlock."
 
+    admin_message: str = "An admin locked this laptop. Ask your admin to unlock it."  # when the admin typed no text
+
     @field_validator("reasons")
     @classmethod
     def _non_empty(cls, v: list[str]) -> list[str]:
