@@ -259,6 +259,8 @@ async def devices(db: AsyncSession = DB):
             select(Device, Employee).join(Employee, Employee.id == Device.employee_id).order_by(Employee.name, Device.id)
         )
     ).all()
+    waiting = select(LockEvent.device_id, UnlockRequest).join(LockEvent).where(UnlockRequest.decision.is_(None))
+    asked = {device_id: r for device_id, r in await db.execute(waiting)}
     now = utcnow()
     rc = get_runtime_config()
     out = []
@@ -277,6 +279,10 @@ async def devices(db: AsyncSession = DB):
                 "last_screenshot_at": d.last_screenshot_at,
                 "enrolled_at": d.enrolled_at,
                 "revoked_at": d.revoked_at,
+                # Waiting for an answer: Unlock approves it, so the admin must see it first
+                "unlock_request": {"reason_code": asked[d.id].reason_code, "reason_text": asked[d.id].reason_text}
+                if d.id in asked
+                else None,
             }
         )
     return {"devices": out, "screenshot_interval_min": rc.config.tracking.screenshot_interval_min}
@@ -303,10 +309,10 @@ async def lock(device_id: int, body: AdminLockIn, request: Request, admin: Admin
 @router.post("/devices/{device_id}/unlock")
 async def unlock(device_id: int, request: Request, admin: AdminUser = Full, db: AsyncSession = DB):
     try:
-        device = await unlock_device(db, device_id, admin, ip=client_ip(request), via="crm")
+        device, approved = await unlock_device(db, device_id, admin, ip=client_ip(request), via="crm")
     except LockError as e:
         raise HTTPException(e.status_code, str(e)) from e
-    return {"ok": True, "state": device.state}
+    return {"ok": True, "state": device.state, "approved_requests": approved}
 
 
 @router.post("/enroll-tokens", response_model=EnrollTokenOut)

@@ -1,11 +1,11 @@
 """An admin locks and unlocks a laptop by hand (POST /api/crm/devices/{id}/lock and /unlock)."""
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core import db as dbmod
 from app.models import Alert, AuditLog, Device, Employee, LockEvent, UnlockRequest
-from app.services import lock_engine
+from app.services import admin_lock, attendance, lock_engine
 from app.services.attendance import refresh_device_states
 from app.services.lock_engine import escalate_pending
 from tests.conftest import CRM_HEADERS, ago, crm_event, enroll, make_admin, seed_people
@@ -71,7 +71,7 @@ async def test_lock_and_unlock(app_client, db, sent):
     assert (await _do(app_client, "lock", did)).status_code == 409
 
     r = await _do(app_client, "unlock", did)
-    assert r.json() == {"ok": True, "state": "WORKING"}
+    assert r.json() == {"ok": True, "state": "WORKING", "approved_requests": 0}
     assert (await _state(app_client, dev))["state"] == "WORKING"
     assert sent[-1]["state"] == "WORKING" and "lock_event_id" not in sent[-1]
     assert (await _do(app_client, "unlock", did)).status_code == 409
@@ -157,7 +157,11 @@ async def test_unlock_opens_an_automatic_lock_and_settles_its_request(app_client
     d = (await app_client.post("/api/agent/lock-events", headers=dev, json=gap)).json()
     assert (await _do(app_client, "lock", did)).status_code == 409  # locked already
     req = await _ask(app_client, dev, d["lock_event_id"])
-    assert (await _do(app_client, "unlock", did)).status_code == 200
+    [row] = (await app_client.get("/api/crm/devices", headers=CRM_HEADERS)).json()["devices"]
+    assert row["unlock_request"] == {"reason_code": "other", "reason_text": "x"}  # the admin sees it before Unlock
+    assert (await _do(app_client, "unlock", did)).json()["approved_requests"] == 1
+    [row] = (await app_client.get("/api/crm/devices", headers=CRM_HEADERS)).json()["devices"]
+    assert row["unlock_request"] is None
     assert (await _state(app_client, dev))["state"] == "WORKING"
     r = await db.get(UnlockRequest, req)
     assert r.decision == "approved" and r.decided_by_admin_id is not None
@@ -283,3 +287,36 @@ async def test_locked_by_an_admin_while_the_crm_answers(app_client, db, monkeypa
     rid = await _ask(app_client, dev, locks[0])
     assert (await _decide(app_client, rid, OWNER)).status_code == 200
     assert (await _state(app_client, dev))["state"] == "WORKING"  # nothing else keeps it locked
+
+
+@pytest.mark.parametrize("event, state", [("punch_out", "OFF_DUTY"), ("break_start", "BREAK")])
+async def test_an_attendance_change_at_the_same_moment_never_undoes_the_lock(app_client, db, monkeypatch, event, state):
+    _, dev, did = await _setup(app_client)
+    real, locked = attendance.attendance_state, []
+
+    async def slow(*a, **k):  # the laptop was read as WORKING; an admin locks it before the new state is saved
+        out = await real(*a, **k)
+        if out == state and not locked:
+            locked.append(await _do(app_client, "lock", did, message="Stop"))
+        return out
+
+    monkeypatch.setattr(attendance, "attendance_state", slow)
+    await crm_event(app_client, "EMP-1", event, ago(0), break_type="lunch" if event == "break_start" else None)
+    assert locked and locked[0].status_code == 200
+    s = await _state(app_client, dev)
+    assert (s["state"], s["lock_message"]) == ("LOCKED", "Stop")
+
+
+async def test_removed_while_it_is_being_unlocked_stays_removed(app_client, db, monkeypatch):
+    _, _, did = await _setup(app_client)
+    await _do(app_client, "lock", did)
+    real = admin_lock.resolve_lock_alerts
+
+    async def slow(session, le):
+        await real(session, le)
+        await session.execute(update(Device).where(Device.id == did).values(revoked_at=ago(0), state="OFF_DUTY"))
+
+    monkeypatch.setattr(admin_lock, "resolve_lock_alerts", slow)
+    r = await _do(app_client, "unlock", did)
+    assert r.status_code == 409 and "removed" in r.json()["detail"]
+    assert await db.scalar(select(AuditLog.id).where(AuditLog.action == "device_unlocked")) is None

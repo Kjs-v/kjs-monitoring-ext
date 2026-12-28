@@ -155,11 +155,11 @@ async def release_locks(db: AsyncSession, dev: Device, now: datetime) -> None:
 LOOK_AHEAD = timedelta(seconds=5)
 
 
-async def _locked_by_admin(db: AsyncSession, dev: Device) -> bool:
+async def _has_open_lock(db: AsyncSession, dev: Device, *only) -> bool:
     q = select(LockEvent.id).where(
         LockEvent.device_id == dev.id,
-        LockEvent.kind == "admin",
         LockEvent.status.in_([LockStatus.LOCKED, LockStatus.PENDING, LockStatus.REJECTED]),
+        *only,
     )
     return await db.scalar(q.limit(1)) is not None
 
@@ -170,23 +170,31 @@ async def refresh_device_states(db: AsyncSession, employee_ids: Iterable[int]) -
     if not ids:
         return []
     now = utcnow()
-    employees = (await db.scalars(select(Employee).where(Employee.id.in_(ids)).options(selectinload(Employee.devices)))).all()
+    # Always in the same order: two refreshes at once then never wait for each other's laptops.
+    q = select(Employee).where(Employee.id.in_(ids)).order_by(Employee.id).options(selectinload(Employee.devices))
+    employees = (await db.scalars(q)).all()
     changed: list[Device] = []
     for emp in employees:
         cfg = get_runtime_config().effective(emp.department, emp.crm_employee_id)
         desired = await attendance_state(db, emp, now + LOOK_AHEAD)
-        for dev in emp.devices:
+        for dev in sorted(emp.devices, key=lambda d: d.id):
             if dev.revoked_at is not None:
                 continue
             if dev.state == DeviceState.LOCKED:
-                if await _locked_by_admin(db, dev):
+                if await _has_open_lock(db, dev, LockEvent.kind == "admin"):
                     continue  # only an admin opens it, whatever release_on_punch_out says
                 # with idle_lock_always a laptop also locks off duty: the next refresh must not open it again
-                if desired == DeviceState.OFF_DUTY and cfg.lock.release_on_punch_out and not cfg.lock.idle_lock_always:
-                    await release_locks(db, dev, now)
-                    dev.state = DeviceState.OFF_DUTY
-                    changed.append(dev)
-                continue  # a break never unlocks a laptop
+                if desired != DeviceState.OFF_DUTY or not cfg.lock.release_on_punch_out or cfg.lock.idle_lock_always:
+                    continue  # a break never unlocks a laptop
+                await release_locks(db, dev, now)
+            elif dev.state == desired:
+                continue
+            # Read again with its row held (after its locks: the order everywhere). It may have been locked or removed
+            # since we read it, and writing our state over that would open it with the lock still on.
+            await db.flush()
+            await db.refresh(dev, with_for_update=True)
+            if dev.revoked_at is not None or await _has_open_lock(db, dev):
+                continue
             if dev.state != desired:
                 dev.state = desired
                 changed.append(dev)

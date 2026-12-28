@@ -81,9 +81,9 @@ async def lock_device(
 
 async def unlock_device(
     db: AsyncSession, device_id: int, admin: AdminUser, ip: str | None = None, via: str | None = None
-) -> Device:
+) -> tuple[Device, int]:
     """Open whatever keeps this laptop locked (an admin's lock or an automatic one), without waiting for a request.
-    A request already waiting counts as approved."""
+    A request already waiting counts as approved: the number of those is returned too, so the admin is told."""
     device = await _device(db, device_id, admin)
     still_open = select(LockEvent).where(LockEvent.device_id == device.id, LockEvent.status.in_(OPEN_STATUSES))
     # Oldest lock first, then the laptop: the order of release_locks() (a check-out) and decide(). With another order
@@ -92,15 +92,19 @@ async def unlock_device(
     locks = (await db.scalars(oldest_first)).all()
     if not locks and device.state != DeviceState.LOCKED:
         raise LockError("This laptop is not locked.", 409)
-    now = utcnow()
+    now, approved = utcnow(), 0
     for le in locks:
         le.status, le.unlocked_at = LockStatus.APPROVED, now
         waiting = select(UnlockRequest).where(UnlockRequest.lock_event_id == le.id, UnlockRequest.decision.is_(None))
         for req in (await db.scalars(waiting)).all():
             req.decision, req.decided_at, req.decided_by_admin_id = "approved", now, admin.id
+            approved += 1
         await resolve_lock_alerts(db, le)
     await db.flush()
     await db.refresh(device, with_for_update=True)
+    if device.revoked_at is not None:  # removed meanwhile: its state stays OFF_DUTY
+        await db.rollback()
+        raise LockError("This laptop was removed.", 409)
     newer = await db.scalar(
         still_open.order_by(LockEvent.id.desc()).limit(1)
     )  # locked again while we were opening it: that one stays
@@ -112,8 +116,8 @@ async def unlock_device(
         "device_unlocked",
         f"device:{device.id}",
         ip=ip,
-        data={"lock_event_ids": [le.id for le in locks], "via": via},
+        data={"lock_event_ids": [le.id for le in locks], "approved_requests": approved, "via": via},
     )
     await db.commit()
     await _push(db, device, newer)
-    return device
+    return device, approved
