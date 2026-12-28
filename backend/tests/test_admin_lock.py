@@ -5,7 +5,9 @@ from sqlalchemy import select
 
 from app.core import db as dbmod
 from app.models import Alert, AuditLog, Device, Employee, LockEvent, UnlockRequest
+from app.services import lock_engine
 from app.services.attendance import refresh_device_states
+from app.services.lock_engine import escalate_pending
 from tests.conftest import CRM_HEADERS, ago, crm_event, enroll, make_admin, seed_people
 
 OWNER = {**CRM_HEADERS, "X-Actor": "HR-1"}  # linked to an owner account
@@ -196,3 +198,88 @@ async def test_a_removed_laptop(app_client):
         assert (await s.scalar(select(LockEvent))).status == "released"
     for what in ("lock", "unlock"):
         assert (await _do(app_client, what, did)).status_code == 409
+
+
+async def _gap(client, dev, closed, reopened=0.0):
+    body = {"closed_at": ago(closed).isoformat(), "reopened_at": ago(reopened).isoformat()}
+    r = await client.post("/api/agent/lock-events", headers=dev, json=body)
+    assert r.status_code == 200, r.text
+    return r.json(), body
+
+
+async def _locked_between(db, lock_id, start, end=None):
+    """As if the admin had locked it `start` minutes ago (and unlocked it `end` minutes ago)."""
+    le = await db.get(LockEvent, lock_id, populate_existing=True)
+    le.closed_at = le.reopened_at = ago(start)
+    if end is not None:
+        le.unlocked_at = ago(end)
+    await db.commit()
+
+
+async def test_time_shut_before_the_admins_lock_still_reaches_the_reports(app_client, db):
+    _, dev, did = await _setup(app_client)
+    lock_id = (await _do(app_client, "lock", did, message="Stop")).json()["lock_event_id"]
+    await _locked_between(db, lock_id, 5)  # shut for an hour, locked by an admin 5 minutes before it was opened
+    d, body = await _gap(app_client, dev, 60)
+    assert (d["action"], d["lock_event_id"], d["message"]) == ("lock", lock_id, "Stop")
+    again = (await app_client.post("/api/agent/lock-events", headers=dev, json=body)).json()
+    assert (again["action"], again["lock_event_id"]) == ("lock", lock_id)  # sent twice: stored once
+    [gap] = (await db.scalars(select(LockEvent).where(LockEvent.kind == "closed"))).all()
+    assert gap.status == "recorded" and 54.8 <= float(gap.working_gap_min) <= 55.2  # not the 5 locked minutes
+    assert (await _do(app_client, "unlock", did)).json()["state"] == "WORKING"
+
+
+@pytest.mark.parametrize("kind", ["closed", "idle"])
+async def test_time_locked_by_an_admin_never_locks_it_again(app_client, db, kind):
+    _, dev, did = await _setup(app_client)
+    lock_id = (await _do(app_client, "lock", did)).json()["lock_event_id"]
+    assert (await _do(app_client, "unlock", did)).status_code == 200
+    await _locked_between(db, lock_id, 60, 2)
+    body = {"closed_at": ago(65).isoformat(), "reopened_at": ago(0).isoformat(), "kind": kind}  # 5 before + 2 after
+    d = (await app_client.post("/api/agent/lock-events", headers=dev, json=body)).json()
+    assert (d["action"], d["reason"]) == ("none", "below_threshold")
+    assert (await _state(app_client, dev))["state"] == "WORKING"
+
+
+async def test_shut_long_after_the_unlock_still_locks(app_client, db):
+    _, dev, did = await _setup(app_client)
+    lock_id = (await _do(app_client, "lock", did)).json()["lock_event_id"]
+    await _do(app_client, "unlock", did)
+    await _locked_between(db, lock_id, 60, 30)
+    d, _ = await _gap(app_client, dev, 50)
+    assert d["action"] == "lock" and 29.8 <= d["working_gap_min"] <= 30.2  # only since the unlock
+
+
+async def test_its_request_waits_for_the_admins_not_the_manager(app_client, db):
+    _, dev, did = await _setup(app_client)
+    lock_id = (await _do(app_client, "lock", did)).json()["lock_event_id"]
+    rid = await _ask(app_client, dev, lock_id)
+    req = await db.get(UnlockRequest, rid)
+    req.requested_at = ago(60)
+    await db.commit()
+    assert await escalate_pending(db) == 1
+    await db.refresh(req)
+    assert req.approver_id is None and req.escalated_at is not None
+    for who in ("MGR-1", "HR-1"):  # the manager and the backup approver
+        r = await app_client.get("/api/crm/unlock-requests", headers=CRM_HEADERS, params={"manager_id": who})
+        assert r.json()["requests"] == []
+    alerts = (await db.scalars(select(Alert).where(Alert.type.in_(["lock.requested", "lock.escalated"])))).all()
+    assert [a.data["kind"] for a in alerts] == ["admin", "admin"]
+
+
+async def test_locked_by_an_admin_while_the_crm_answers(app_client, db, monkeypatch):
+    _, dev, did = await _setup(app_client)
+    real, locks = lock_engine.refresh_employee, []
+
+    async def slow(*a, **k):
+        out = await real(*a, **k)
+        locks.append((await _do(app_client, "lock", did, message="Stop")).json()["lock_event_id"])
+        return out
+
+    monkeypatch.setattr(lock_engine, "refresh_employee", slow)
+    d, _ = await _gap(app_client, dev, 30)
+    assert (d["action"], d["lock_event_id"], d["message"]) == ("lock", locks[0], "Stop")
+    assert len((await db.scalars(select(LockEvent).where(LockEvent.status == "locked"))).all()) == 1
+    rid = await _ask(app_client, dev, locks[0])
+    assert (await _decide(app_client, rid, OWNER)).status_code == 200
+    assert (await _state(app_client, dev))["state"] == "WORKING"  # nothing else keeps it locked

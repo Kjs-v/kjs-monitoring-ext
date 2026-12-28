@@ -85,13 +85,11 @@ async def unlock_device(
     """Open whatever keeps this laptop locked (an admin's lock or an automatic one), without waiting for a request.
     A request already waiting counts as approved."""
     device = await _device(db, device_id, admin)
-    still_open = (
-        select(LockEvent)
-        .where(LockEvent.device_id == device.id, LockEvent.status.in_(OPEN_STATUSES))
-        .order_by(LockEvent.id.desc())
-    )
-    # Locks first, then the laptop: decide()'s order, so the two never wait for each other.
-    locks = (await db.scalars(still_open.with_for_update().execution_options(populate_existing=True))).all()
+    still_open = select(LockEvent).where(LockEvent.device_id == device.id, LockEvent.status.in_(OPEN_STATUSES))
+    # Oldest lock first, then the laptop: the order of release_locks() (a check-out) and decide(). With another order
+    # the two could each hold what the other waits for.
+    oldest_first = still_open.order_by(LockEvent.id).with_for_update().execution_options(populate_existing=True)
+    locks = (await db.scalars(oldest_first)).all()
     if not locks and device.state != DeviceState.LOCKED:
         raise LockError("This laptop is not locked.", 409)
     now = utcnow()
@@ -103,7 +101,9 @@ async def unlock_device(
         await resolve_lock_alerts(db, le)
     await db.flush()
     await db.refresh(device, with_for_update=True)
-    newer = await db.scalar(still_open.limit(1))  # locked again while we were opening it: that one stays
+    newer = await db.scalar(
+        still_open.order_by(LockEvent.id.desc()).limit(1)
+    )  # locked again while we were opening it: that one stays
     emp = await db.get(Employee, device.employee_id)
     device.state = DeviceState.LOCKED if newer else await attendance_state(db, emp, now + LOOK_AHEAD)
     audit(
