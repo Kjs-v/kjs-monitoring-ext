@@ -69,6 +69,8 @@ lock:
     - system_issue
     - other
   message: "This laptop was closed for more than {threshold} minutes during working time. Ask your admin to approve the unlock."
+  # A laptop locked by hand from the CRM, when the admin typed no message of their own.
+  admin_message: "An admin locked this laptop. Ask your admin to unlock it."
   idle_message: "No mouse or keyboard use for {threshold} minutes. Ask your admin to approve the unlock."
 
 crm:

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import common
 from app.api.deps import DB, FULL_ACCESS, client_ip, crm_actor, require_crm
-from app.api.schemas import EnrollTokenIn, EnrollTokenOut, OpenEnrollTokenOut, ResolveIn
+from app.api.schemas import AdminLockIn, EnrollTokenIn, EnrollTokenOut, OpenEnrollTokenOut, ResolveIn
 from app.core.db import utcnow
 from app.core.runtime_config import get_runtime_config
 from app.core.security import hash_token, new_token
@@ -33,8 +33,10 @@ from app.models import (
     Screenshot,
     UnlockRequest,
 )
+from app.services.admin_lock import lock_device, unlock_device
 from app.services.alerts import audit
 from app.services.devices import revoke_device
+from app.services.lock_engine import LockError
 from app.services.open_items import day_items
 from app.services.reports import build_daily_summary, day_bounds
 from app.services.screenshots import read_screenshot
@@ -144,6 +146,8 @@ async def person_day(employee_id: str, date_: date = Query(alias="date"), db: As
                 "reopened_at": le.reopened_at,
                 "working_gap_min": float(le.working_gap_min),
                 "status": le.status,
+                "kind": le.kind,
+                "message": le.message,
                 "reason": r.reason_code if r else None,
                 "reason_text": r.reason_text if r else None,
                 "decision": r.decision if r else None,
@@ -255,6 +259,8 @@ async def devices(db: AsyncSession = DB):
             select(Device, Employee).join(Employee, Employee.id == Device.employee_id).order_by(Employee.name, Device.id)
         )
     ).all()
+    waiting = select(LockEvent.device_id, UnlockRequest).join(LockEvent).where(UnlockRequest.decision.is_(None))
+    asked = {device_id: r for device_id, r in await db.execute(waiting)}
     now = utcnow()
     rc = get_runtime_config()
     out = []
@@ -273,6 +279,10 @@ async def devices(db: AsyncSession = DB):
                 "last_screenshot_at": d.last_screenshot_at,
                 "enrolled_at": d.enrolled_at,
                 "revoked_at": d.revoked_at,
+                # Waiting for an answer: Unlock approves it, so the admin must see it first
+                "unlock_request": {"reason_code": asked[d.id].reason_code, "reason_text": asked[d.id].reason_text}
+                if d.id in asked
+                else None,
             }
         )
     return {"devices": out, "screenshot_interval_min": rc.config.tracking.screenshot_interval_min}
@@ -285,6 +295,24 @@ async def revoke(device_id: int, request: Request, admin: AdminUser = Full, db: 
         raise HTTPException(404, "laptop not found")
     await revoke_device(db, d, f"admin:{admin.id}", ip=client_ip(request), via="crm")
     return {"ok": True}
+
+
+@router.post("/devices/{device_id}/lock")
+async def lock(device_id: int, body: AdminLockIn, request: Request, admin: AdminUser = Full, db: AsyncSession = DB):
+    try:
+        le = await lock_device(db, device_id, admin, body.message, ip=client_ip(request), via="crm")
+    except LockError as e:
+        raise HTTPException(e.status_code, str(e)) from e
+    return {"ok": True, "lock_event_id": le.id}
+
+
+@router.post("/devices/{device_id}/unlock")
+async def unlock(device_id: int, request: Request, admin: AdminUser = Full, db: AsyncSession = DB):
+    try:
+        device, approved = await unlock_device(db, device_id, admin, ip=client_ip(request), via="crm")
+    except LockError as e:
+        raise HTTPException(e.status_code, str(e)) from e
+    return {"ok": True, "state": device.state, "approved_requests": approved}
 
 
 @router.post("/enroll-tokens", response_model=EnrollTokenOut)

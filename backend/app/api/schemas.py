@@ -110,6 +110,10 @@ class DecisionIn(BaseModel):
     comment: DbStr | None = Field(default=None, max_length=1000)
 
 
+class AdminLockIn(BaseModel):
+    message: DbStr | None = Field(default=None, max_length=300)  # shown on the lock screen; None = the usual text
+
+
 # ---- admin -------------------------------------------------------------------
 class LoginIn(BaseModel):
     email: DbStr

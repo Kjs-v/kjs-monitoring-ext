@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import utcnow
@@ -23,7 +23,14 @@ from app.models import (
     UnlockRequest,
 )
 from app.services.alerts import audit, raise_alert, resolve_lock_alerts
-from app.services.attendance import attendance_state, minutes_in, refresh_device_states, working_intervals
+from app.services.attendance import (
+    Interval,
+    attendance_state,
+    minutes_in,
+    refresh_device_states,
+    subtract,
+    working_intervals,
+)
 from app.services.crm_client import CrmClient
 from app.services.crm_sync import refresh_employee
 from app.services.realtime import hub
@@ -31,6 +38,7 @@ from app.services.realtime import hub
 log = logging.getLogger(__name__)
 
 OPEN_STATUSES = (LockStatus.LOCKED, LockStatus.PENDING, LockStatus.REJECTED)
+ADMIN_KIND = "admin"  # LockEvent.kind of a lock made by hand (admin_lock.py)
 
 
 async def _hold(db: AsyncSession, lock_event_id: int) -> LockEvent | None:
@@ -53,6 +61,60 @@ class LockDecision:
     reason: str
 
 
+async def _open_admin_lock(db: AsyncSession, device: Device) -> LockEvent | None:
+    q = select(LockEvent).where(
+        LockEvent.device_id == device.id, LockEvent.kind == ADMIN_KIND, LockEvent.status.in_(OPEN_STATUSES)
+    )
+    return await db.scalar(q.order_by(LockEvent.id.desc()).limit(1))
+
+
+async def _no_new_lock(db: AsyncSession, device: Device, gap: float, reason: str) -> LockDecision:
+    """This report locks nothing. Locked by an admin, the laptop stays on that lock."""
+    by_admin = await _open_admin_lock(db, device)
+    if by_admin is not None:
+        return LockDecision("lock", by_admin.id, gap, "locked_by_admin")
+    return LockDecision("none", None, gap, reason)
+
+
+async def _known_report(db: AsyncSession, device: Device, closed_at: datetime, reopened_at: datetime) -> LockDecision | None:
+    """The answer to a report we have already (the agent may retry), or one overlapping an automatic lock that is
+    still open: it belongs to that lock. None = a new one."""
+    existing = await db.scalar(select(LockEvent).where(LockEvent.device_id == device.id, LockEvent.closed_at == closed_at))
+    if existing is None:
+        existing = await db.scalar(
+            select(LockEvent).where(
+                LockEvent.device_id == device.id,
+                LockEvent.status.in_(OPEN_STATUSES),
+                or_(LockEvent.kind.is_(None), LockEvent.kind != ADMIN_KIND),
+                LockEvent.closed_at < reopened_at,
+                LockEvent.reopened_at > closed_at,
+            )
+        )
+    if existing is None:
+        return None
+    gap = float(existing.working_gap_min)
+    if existing.status in OPEN_STATUSES:
+        return LockDecision("lock", existing.id, gap, "duplicate")
+    by_admin = await _open_admin_lock(db, device)
+    if by_admin is not None:
+        return LockDecision("lock", by_admin.id, gap, "duplicate")
+    return LockDecision("none", existing.id, gap, "duplicate")
+
+
+async def _outside_admin_locks(db: AsyncSession, device: Device, start: datetime, end: datetime) -> list[Interval]:
+    """start..end without the time an admin kept this laptop locked: nobody could work on it then, so that time is
+    never the employee's to explain and never locks it again after the admin's unlock."""
+    rows = await db.execute(
+        select(LockEvent.closed_at, LockEvent.unlocked_at).where(
+            LockEvent.device_id == device.id,
+            LockEvent.kind == ADMIN_KIND,
+            LockEvent.closed_at < end,
+            or_(LockEvent.unlocked_at.is_(None), LockEvent.unlocked_at > start),
+        )
+    )
+    return subtract(Interval(start, end), [Interval(s, u or end) for s, u in rows])
+
+
 async def evaluate_gap(
     db: AsyncSession, crm: CrmClient, device: Device, closed_at: datetime, reopened_at: datetime, kind: str = "closed"
 ) -> LockDecision:
@@ -67,32 +129,18 @@ async def evaluate_gap(
     assert emp is not None
     cfg = get_runtime_config().effective(emp.department, emp.crm_employee_id)
 
-    # Idempotent: the agent may retry the same report.
-    existing = await db.scalar(select(LockEvent).where(LockEvent.device_id == device.id, LockEvent.closed_at == closed_at))
-    if existing is None:
-        # A report overlapping a lock that is still open belongs to that lock.
-        existing = await db.scalar(
-            select(LockEvent).where(
-                LockEvent.device_id == device.id,
-                LockEvent.status.in_(OPEN_STATUSES),
-                LockEvent.closed_at < reopened_at,
-                LockEvent.reopened_at > closed_at,
-            )
-        )
-    if existing is not None:
-        locked = existing.status in OPEN_STATUSES
-        return LockDecision("lock" if locked else "none", existing.id, float(existing.working_gap_min), "duplicate")
-
-    raw_gap = (reopened_at - closed_at).total_seconds() / 60
+    known = await _known_report(db, device, closed_at, reopened_at)
+    if known is not None:
+        return known
     if not cfg.lock.enabled:
-        return LockDecision("none", None, 0.0, "lock_disabled")
+        return await _no_new_lock(db, device, 0.0, "lock_disabled")
     idle = kind == "idle"
     if idle and cfg.lock.idle_lock_min <= 0:
-        return LockDecision("none", None, 0.0, "lock_disabled")
+        return await _no_new_lock(db, device, 0.0, "lock_disabled")
     # Idle: reported at exactly the limit; a minute of slack because the laptop hears of a check-in a little late.
     limit = cfg.lock.idle_lock_min - 1 if idle else cfg.lock.threshold_min
-    if raw_gap <= limit:
-        return LockDecision("none", None, 0.0, "below_threshold")
+    if minutes_in(await _outside_admin_locks(db, device, closed_at, reopened_at)) <= limit:
+        return await _no_new_lock(db, device, 0.0, "below_threshold")
 
     always = idle and cfg.lock.idle_lock_always  # only the idle time decides
     # Make sure breaks / punch-outs during the gap are known before deciding. This ends our transaction before the
@@ -100,15 +148,41 @@ async def evaluate_gap(
     fresh = await refresh_employee(db, crm, emp, closed_at - timedelta(hours=12), reopened_at)
     if not fresh and not always and not cfg.lock.lock_when_crm_unreachable:
         log.warning("Skipping lock for device %s: CRM unreachable", device.id)
-        return LockDecision("none", None, 0.0, "crm_unreachable")
+        return await _no_new_lock(db, device, 0.0, "crm_unreachable")
 
-    gap = round(minutes_in(await working_intervals(db, emp, closed_at, reopened_at)), 1)
-    if gap <= limit and not always:
-        return LockDecision("none", None, gap, "gap_outside_working_time")
-
-    await db.refresh(device)
+    # Held until the commit, and looked at again: an admin may have locked or unlocked it while the CRM answered.
+    await db.refresh(device, with_for_update=True)
     if device.revoked_at is not None:  # removed while we waited for the CRM: it could never ask to unlock
-        return LockDecision("none", None, gap, "revoked")
+        return LockDecision("none", None, 0.0, "revoked")
+    known = await _known_report(db, device, closed_at, reopened_at)
+    if known is not None:
+        return known
+    parts = await _outside_admin_locks(db, device, closed_at, reopened_at)
+    raw_gap = minutes_in(parts)
+    if raw_gap <= limit:
+        return await _no_new_lock(db, device, 0.0, "below_threshold")
+    gap = round(sum([minutes_in(await working_intervals(db, emp, p.start, p.end)) for p in parts]), 1)
+    if gap <= limit and not always:
+        return await _no_new_lock(db, device, gap, "gap_outside_working_time")
+    reopened_at = parts[-1].end
+
+    by_admin = await _open_admin_lock(db, device)
+    if by_admin is not None:
+        # No second lock beside the admin's (it would hide the admin's text and outlive the unlock), but the time
+        # the laptop was shut before it still belongs in the reports.
+        db.add(
+            LockEvent(
+                device_id=device.id,
+                closed_at=closed_at,
+                reopened_at=reopened_at,
+                working_gap_min=gap,
+                status=LockStatus.RECORDED,
+                kind=kind,
+            )
+        )
+        await db.commit()
+        return LockDecision("lock", by_admin.id, gap, "locked_by_admin")
+
     current = await attendance_state(db, emp, now)
     if current != DeviceState.WORKING and (not always or current == DeviceState.MEETING):
         # Not working right now (break / punched out): log the gap, don't lock. In a meeting never, even with
@@ -168,7 +242,9 @@ async def request_unlock(
         pending.reason_code, pending.reason_text = reason_code, reason_text
         req = pending
     else:
-        req = UnlockRequest(lock_event_id=le.id, reason_code=reason_code, reason_text=reason_text, approver_id=emp.manager_id)
+        # Locked by an admin: no manager may open it, so it waits for the admins and not in the manager's list
+        approver = None if le.kind == ADMIN_KIND else emp.manager_id
+        req = UnlockRequest(lock_event_id=le.id, reason_code=reason_code, reason_text=reason_text, approver_id=approver)
         db.add(req)
     le.status = LockStatus.PENDING
     await db.flush()
@@ -181,6 +257,7 @@ async def request_unlock(
         data={
             "lock_event_id": le.id,
             "unlock_request_id": req.id,
+            "kind": le.kind,  # admin: the CRM rings the admins only
             "gap_min": float(le.working_gap_min),  # working time only: 0 for an idle lock on a break
             "total_min": round((le.reopened_at - le.closed_at).total_seconds() / 60, 1),
             "reason": reason_code,
@@ -213,9 +290,14 @@ async def can_decide(db: AsyncSession, admin: AdminUser | None, crm_actor: Emplo
             return False
         if crm_actor.id in (employee.manager_id, employee.backup_approver_id):
             return True
-        linked = await db.scalar(select(AdminUser).where(AdminUser.employee_id == crm_actor.id, AdminUser.active.is_(True)))
-        return linked is not None and linked.role in (Role.OWNER, Role.HR, Role.IT)
+        return await _full_access(db, None, crm_actor)
     return False
+
+
+async def _full_access(db: AsyncSession, admin: AdminUser | None, crm_actor: Employee | None) -> bool:
+    if admin is None and crm_actor is not None:
+        admin = await db.scalar(select(AdminUser).where(AdminUser.employee_id == crm_actor.id, AdminUser.active.is_(True)))
+    return admin is not None and admin.role in (Role.OWNER, Role.HR, Role.IT)
 
 
 async def decide(
@@ -244,6 +326,8 @@ async def decide(
     assert emp is not None
     if not await can_decide(db, admin, crm_actor, emp):
         raise LockError("not allowed to decide for this employee", 403)
+    if le.kind == ADMIN_KIND and not await _full_access(db, admin, crm_actor):
+        raise LockError("an admin locked this laptop: only an admin can decide", 403)
 
     now = utcnow()
     req.decision = "approved" if approve else "rejected"
@@ -269,7 +353,13 @@ async def decide(
             await hub.send(device.id, {"type": "unlock.approved", "lock_event_id": le.id, "comment": comment})
             await hub.send(
                 device.id,
-                {"type": "state.changed", "state": DeviceState.LOCKED, "lock_event_id": other.id, "at": now.isoformat()},
+                {
+                    "type": "state.changed",
+                    "state": DeviceState.LOCKED,
+                    "lock_event_id": other.id,
+                    "lock_message": lock_text(other, get_runtime_config().effective(emp.department, emp.crm_employee_id)),
+                    "at": now.isoformat(),
+                },
             )
             return req
         device.state = DeviceState.OFF_DUTY  # recomputed just below
@@ -308,14 +398,14 @@ async def escalate_pending(db: AsyncSession) -> int:
             await db.commit()
             continue
         req.escalated_at = now
-        if emp.backup_approver_id:
+        if emp.backup_approver_id and le.kind != ADMIN_KIND:  # an admin's lock: the alert reminds the admins
             req.approver_id = emp.backup_approver_id
         await raise_alert(
             db,
             "lock.escalated",
             employee_id=emp.id,
             device_id=device.id,
-            data={"unlock_request_id": req.id, "approver_id": req.approver_id},
+            data={"unlock_request_id": req.id, "approver_id": req.approver_id, "kind": le.kind},
             dedupe=False,
         )
         count += 1
@@ -413,6 +503,15 @@ async def check_daily_idle(db: AsyncSession, device: Device) -> LockDecision:
     except Exception:
         log.exception("daily idle lock not pushed to device %s", device.id)
     return LockDecision("lock", le.id, gap, "locked")
+
+
+def lock_text(lock: LockEvent | None, cfg) -> str | None:
+    """The lock screen's text when the server (not the laptop) started the lock. None = the laptop's own text."""
+    if lock is not None and lock.kind == "idle_daily":
+        return daily_idle_message(cfg)
+    if lock is not None and lock.kind == ADMIN_KIND:
+        return lock.message or cfg.lock.admin_message
+    return None
 
 
 def daily_idle_message(cfg) -> str:

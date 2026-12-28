@@ -32,8 +32,8 @@ from app.services.lock_engine import (
     OPEN_STATUSES,
     LockError,
     check_daily_idle,
-    daily_idle_message,
     evaluate_gap,
+    lock_text,
     request_unlock,
 )
 from app.services.open_items import IncomingItem, ingest_open_items
@@ -61,7 +61,7 @@ async def agent_state(db: AsyncSession, device: Device) -> dict:
         "lock_event_id": lock.id if lock else None,
         "lock_status": lock.status if lock else None,
         # The lock screen's text when the server (not this laptop) started the lock; None = the laptop's own text.
-        "lock_message": daily_idle_message(cfg) if lock is not None and lock.kind == "idle_daily" else None,
+        "lock_message": lock_text(lock, cfg),
         "config": cfg.agent_payload(),
         "config_version": rc.version,
         "server_time": utcnow(),
@@ -166,7 +166,9 @@ async def post_lock_event(body: LockEventIn, device: Device = Depends(get_device
         emp = await db.get(Employee, device.employee_id)
         cfg = get_runtime_config().effective(emp.department, emp.crm_employee_id)
         payload = cfg.agent_payload()["lock"]
-        out["message"] = payload["idle_message" if body.kind == "idle" else "message"]
+        # Already locked by an admin or the daily idle rule: that lock's text, not the one for this report
+        own = lock_text(await db.get(LockEvent, d.lock_event_id), cfg)
+        out["message"] = own or payload["idle_message" if body.kind == "idle" else "message"]
         out["reasons"] = cfg.lock.reasons
     return out
 

@@ -218,9 +218,10 @@ class LockEvent(Base):
     reopened_at: Mapped[datetime] = mapped_column(UTCDateTime)
     working_gap_min: Mapped[float] = mapped_column(Numeric(7, 1))
     status: Mapped[str] = mapped_column(String(20))
-    # closed (laptop shut or off) | idle (no input in one stretch) | idle_daily (idle added up over the day).
-    # Empty on locks from before this column.
+    # closed (laptop shut or off) | idle (no input in one stretch) | idle_daily (idle added up over the day) |
+    # admin (locked by hand). Empty on locks from before this column.
     kind: Mapped[str | None] = mapped_column(String(20))
+    message: Mapped[str | None] = mapped_column(String(300))  # kind admin: the admin's own text for the lock screen
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     unlocked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
