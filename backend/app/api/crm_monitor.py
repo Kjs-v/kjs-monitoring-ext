@@ -35,7 +35,7 @@ from app.models import (
 )
 from app.services.admin_lock import lock_device, unlock_device
 from app.services.alerts import audit
-from app.services.devices import revoke_device
+from app.services.devices import RestoreError, restore_device, revoke_device
 from app.services.lock_engine import LockError
 from app.services.open_items import day_items
 from app.services.reports import build_daily_summary, day_bounds
@@ -47,7 +47,14 @@ log = logging.getLogger(__name__)
 
 MAX_SPANS = 5000  # one person's day; a security limit
 SUMS = (
-    "worked_min", "active_min", "idle_min", "productive_min", "neutral_min", "unproductive_min", "unaccounted_min", "lock_count",
+    "worked_min",
+    "active_min",
+    "idle_min",
+    "productive_min",
+    "neutral_min",
+    "unproductive_min",
+    "unaccounted_min",
+    "lock_count",
     "meeting_min",
 )
 
@@ -156,9 +163,7 @@ async def person_day(employee_id: str, date_: date = Query(alias="date"), db: As
             }
             for le, r in {le.id: (le, r) for le, r in locks}.values()  # asked again after a "no": the last request counts
         ],
-        "alerts": [
-            {"id": a.id, "type": a.type, "created_at": a.created_at, "resolved_at": a.resolved_at} for a in alerts
-        ],
+        "alerts": [{"id": a.id, "type": a.type, "created_at": a.created_at, "resolved_at": a.resolved_at} for a in alerts],
     }
 
 
@@ -297,6 +302,19 @@ async def revoke(device_id: int, request: Request, admin: AdminUser = Full, db: 
     return {"ok": True}
 
 
+@router.post("/devices/{device_id}/restore")
+async def restore(device_id: int, request: Request, admin: AdminUser = Full, db: AsyncSession = DB):
+    """Take a removal back, without installing anything on the laptop."""
+    d = await db.get(Device, device_id)
+    if d is None:
+        raise HTTPException(404, "laptop not found")
+    try:
+        await restore_device(db, d, f"admin:{admin.id}", ip=client_ip(request), via="crm")
+    except RestoreError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"ok": True, "state": d.state}
+
+
 @router.post("/devices/{device_id}/lock")
 async def lock(device_id: int, body: AdminLockIn, request: Request, admin: AdminUser = Full, db: AsyncSession = DB):
     try:
@@ -357,10 +375,7 @@ async def open_enroll_tokens(admin: AdminUser = Full, db: AsyncSession = DB):
             .limit(500)
         )
     ).all()
-    return [
-        {"id": t.id, "crm_employee_id": crm_id, "created_at": t.created_at, "expires_at": t.expires_at}
-        for t, crm_id in rows
-    ]
+    return [{"id": t.id, "crm_employee_id": crm_id, "created_at": t.created_at, "expires_at": t.expires_at} for t, crm_id in rows]
 
 
 @router.post("/enroll-tokens/{token_id}/cancel")
